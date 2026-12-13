@@ -1,0 +1,62 @@
+[database]
+url = "postgres://osu:replace-me@localhost/osu_mirror"
+max_connections = 10
+timeout_seconds = 15
+
+[log]
+level = "info"
+directory = "log"
+console = true
+file = true
+
+[web]
+listen = "127.0.0.1:3000"
+admin_token = "replace-with-at-least-32-random-characters"
+body_limit = 1073741824
+cors_origins = []
+docs_path = "/docs"
+
+[osu_api]
+client_id = 1
+client_secret = "replace-me"
+quota = 20
+window_seconds = 3600
+concurrency = 1
+timeout_seconds = 30
+retry_seconds = 60
+max_attempts = 5
+not_found_seconds = 900
+
+[downloader]
+concurrency = 4
+requests_per_file = 4
+timeout_seconds = 1800
+max_attempts = 5
+retry_seconds = 60
+account_cooldown_seconds = 3600
+shared_cooldown_seconds = 3600
+
+[storage]
+directory = "data"
+max_package_bytes = 1073741824
+max_file_bytes = 1073741824
+max_unpacked_bytes = 4294967296
+max_files = 10000
+max_compression_ratio = 200
+layout_concurrency = 2
+batch_count = 100
+batch_bytes = 17179869184
+cache_entries = 128
+
+[scheduler]
+poll_seconds = 5
+lease_seconds = 120
+max_queued = 10000
+pending_seconds = [1800, 43200, 172800, 864000]
+graveyard_seconds = [86400, 259200, 604800, 2592000]
+
+[cleanup]
+interval_seconds = 3600
+grace_seconds = 86400
+batch_size = 100
+staging_seconds = 86400

@@ -1,0 +1,170 @@
+mod api;
+pub mod error;
+pub mod model;
+mod worker;
+
+use std::sync::Arc;
+
+use chrono::{Duration, Utc};
+use tokio_util::sync::CancellationToken;
+
+use crate::{config::Config, db::*, mirror::Mirror, osu_api::OsuApi};
+use error::JobsError;
+
+pub struct Jobs {
+    pub mirror: Mirror,
+    pub config: &'static Config,
+    pub api: Arc<OsuApi>,
+    download_slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl Jobs {
+    pub fn new(mirror: Mirror, config: &'static Config, api: OsuApi) -> Self {
+        Self {
+            download_slots: Arc::new(tokio::sync::Semaphore::new(config.downloader.concurrency)),
+            mirror,
+            config,
+            api: Arc::new(api),
+        }
+    }
+
+    pub async fn run(self: Arc<Self>, shutdown: CancellationToken) -> Result<(), JobsError> {
+        self.mirror.db.settle_startup_reservations().await?;
+        self.mirror.db.expire_jobs().await?;
+        self.mirror
+            .storage
+            .reconcile(
+                &self.mirror.db,
+                Duration::seconds(self.config.cleanup.staging_seconds as i64),
+            )
+            .await?;
+        let mut tasks = tokio::task::JoinSet::new();
+        for index in 0..self.config.downloader.concurrency {
+            let jobs = self.clone();
+            let stop = shutdown.child_token();
+            tasks.spawn(async move {
+                jobs.worker_loop(format!("worker-{index}"), stop, false)
+                    .await
+            });
+        }
+        let jobs = self.clone();
+        let stop = shutdown.child_token();
+        tasks.spawn(async move { jobs.worker_loop("admin-worker".into(), stop, true).await });
+        for _ in 0..self.config.osu_api.concurrency {
+            let jobs = self.clone();
+            let stop = shutdown.child_token();
+            tasks.spawn(async move { jobs.api_loop(stop).await });
+        }
+        let jobs = self.clone();
+        let stop = shutdown.child_token();
+        tasks.spawn(async move { jobs.scheduler_loop(stop).await });
+        let mut failure = None;
+        while let Some(result) = tasks.join_next().await {
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    failure = Some(error);
+                    shutdown.cancel();
+                }
+                Err(_) => {
+                    failure = Some(JobsError::Invalid("worker task terminated".into()));
+                    shutdown.cancel();
+                }
+            }
+        }
+        if let Some(error) = failure {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn scheduler_loop(&self, stop: CancellationToken) -> Result<(), JobsError> {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            self.config.scheduler.poll_seconds,
+        ));
+        let mut next_cleanup = Utc::now();
+        loop {
+            tokio::select! { _ = stop.cancelled() => return Ok(()), _ = interval.tick() => {} }
+            self.mirror.db.expire_jobs().await?;
+            for set in self.mirror.db.list_due_checks(Utc::now(), 100).await? {
+                let mut spec = JobSpec::new(
+                    JobKind::CheckUpdate,
+                    format!("check:{}", set.official_set_id),
+                    Some(set.id),
+                );
+                spec.metadata =
+                    serde_json::json!({"official_set_id":set.official_set_id,"admin":false});
+                self.mirror.db.enqueue_job(&spec).await?;
+            }
+            if Utc::now() >= next_cleanup {
+                self.mirror
+                    .db
+                    .enqueue_job(&JobSpec::new(JobKind::Cleanup, "cleanup", None))
+                    .await?;
+                next_cleanup =
+                    Utc::now() + Duration::seconds(self.config.cleanup.interval_seconds as i64);
+            }
+        }
+    }
+
+    pub async fn check_now(&self, official_id: u32) -> Result<EnqueueOutcome, JobsError> {
+        let set = self
+            .mirror
+            .db
+            .get_set_by_official(official_id as i64)
+            .await?
+            .ok_or_else(|| JobsError::Invalid("set not collected".into()))?;
+        if set.is_disabled() {
+            return Err(JobsError::Invalid("set disabled".into()));
+        }
+        let mut spec = JobSpec::new(
+            JobKind::CheckUpdate,
+            format!("check:{official_id}"),
+            Some(set.id),
+        );
+        spec.priority = 100;
+        spec.metadata = serde_json::json!({"official_set_id":official_id,"admin":true});
+        Ok(self.mirror.db.enqueue_job(&spec).await?)
+    }
+
+    pub async fn submit_upload(
+        &self,
+        official_id: u32,
+        managed_path: &str,
+    ) -> Result<EnqueueOutcome, JobsError> {
+        let path = self.mirror.storage.path(managed_path)?;
+        self.mirror.storage.ensure_safe(&path).await?;
+        let file = self
+            .mirror
+            .db
+            .get_managed_by_path(managed_path)
+            .await?
+            .ok_or_else(|| JobsError::Invalid("upload is not registered".into()))?;
+        if file.status != ManagedStatus::Present {
+            return Err(JobsError::Invalid("upload not ready".into()));
+        }
+        let mut spec = JobSpec::new(JobKind::Import, format!("upload:{official_id}"), None);
+        spec.metadata = serde_json::json!({"official_set_id":official_id,"upload_path":managed_path,"admin":false});
+        let (set, outcome) = self
+            .mirror
+            .db
+            .prepare_set_stub(official_id as i64, &spec)
+            .await?;
+        if set.is_disabled() {
+            return Err(JobsError::Invalid("set disabled".into()));
+        }
+        if outcome.reused {
+            return Err(JobsError::UploadConflict(official_id));
+        }
+        self.mirror
+            .db
+            .attach_managed_to_job(
+                file.id,
+                outcome.job_id,
+                Utc::now() + Duration::seconds(self.config.cleanup.staging_seconds as i64),
+            )
+            .await?;
+        Ok(outcome)
+    }
+}

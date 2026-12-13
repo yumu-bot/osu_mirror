@@ -1,0 +1,288 @@
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
+
+use md5::Md5;
+use sha2::{Digest, Sha256};
+
+use super::{
+    error::StorageError,
+    model::{ImportedFile, ImportedPackage, ParsedBeatmap},
+};
+use crate::config::StorageConfig;
+
+pub(super) fn inspect(
+    package: &Path,
+    set_id: u32,
+    limits: &StorageConfig,
+) -> Result<Vec<(String, u64)>, StorageError> {
+    if set_id == 0 {
+        return Err(StorageError::Invalid("invalid set id".into()));
+    }
+    if std::fs::metadata(package)?.len() > limits.max_package_bytes {
+        return Err(StorageError::Limit("package size"));
+    }
+    let mut zip = zip::ZipArchive::new(File::open(package)?)?;
+    if zip.len() > limits.max_files {
+        return Err(StorageError::Limit("file count"));
+    }
+    let mut names = HashSet::new();
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index)?;
+        let path = super::normalize_path(entry.name())?;
+        if !names.insert(path.to_lowercase()) {
+            return Err(StorageError::Invalid("conflicting package paths".into()));
+        }
+        if entry.unix_mode().is_some_and(|mode| {
+            mode & 0o170000 != 0 && mode & 0o170000 != 0o100000 && mode & 0o170000 != 0o040000
+        }) {
+            return Err(StorageError::Invalid(
+                "links and special files are forbidden".into(),
+            ));
+        }
+        if entry.is_dir() {
+            continue;
+        }
+        if entry.size() > limits.max_file_bytes {
+            return Err(StorageError::Limit("file size"));
+        }
+        total = total
+            .checked_add(entry.size())
+            .ok_or(StorageError::Overflow)?;
+        if total > limits.max_unpacked_bytes {
+            return Err(StorageError::Limit("unpacked size"));
+        }
+        if entry.size()
+            > entry
+                .compressed_size()
+                .max(1)
+                .saturating_mul(limits.max_compression_ratio)
+        {
+            return Err(StorageError::Limit("compression ratio"));
+        }
+        files.push((path, entry.size()));
+    }
+    let paths: HashSet<_> = files.iter().map(|(path, _)| path.to_lowercase()).collect();
+    for (path, _) in &files {
+        for (i, _) in path.match_indices('/') {
+            if paths.contains(&path[..i].to_lowercase()) {
+                return Err(StorageError::Invalid("file/directory conflict".into()));
+            }
+        }
+    }
+    Ok(files)
+}
+
+pub(super) fn extract(
+    package: &Path,
+    directory: &Path,
+    set_id: u32,
+    limits: &StorageConfig,
+) -> Result<ImportedPackage, StorageError> {
+    let expected = inspect(package, set_id, limits)?;
+    let mut zip = zip::ZipArchive::new(File::open(package)?)?;
+    let mut files = Vec::new();
+    let mut beatmaps = Vec::new();
+    let mut buffer = [0u8; 65536];
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let path = super::normalize_path(entry.name())?;
+        let destination = directory.join(files.len().to_string());
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        let mut sha = Sha256::new();
+        let mut crc = crc32fast::Hasher::new();
+        let mut md5 = Md5::new();
+        let is_osu = path.to_ascii_lowercase().ends_with(".osu");
+        let mut osu = Vec::new();
+        let mut size = 0u64;
+        loop {
+            let n = entry.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            size = size.checked_add(n as u64).ok_or(StorageError::Overflow)?;
+            if size > limits.max_file_bytes || size > entry.size() {
+                return Err(StorageError::Limit("expanded file size"));
+            }
+            sha.update(&buffer[..n]);
+            crc.update(&buffer[..n]);
+            if is_osu {
+                if size > 16 * 1024 * 1024 {
+                    return Err(StorageError::Limit("osu metadata size"));
+                }
+                md5.update(&buffer[..n]);
+                osu.extend_from_slice(&buffer[..n]);
+            }
+            output.write_all(&buffer[..n])?;
+        }
+        output.sync_all()?;
+        let crc32 = crc.finalize();
+        if size != entry.size() || crc32 != entry.crc32() {
+            return Err(StorageError::Invalid("ZIP size or CRC mismatch".into()));
+        }
+        if is_osu {
+            beatmaps.push(parse_osu(
+                &osu,
+                &path,
+                set_id,
+                format!("{:x}", md5.finalize()),
+            )?);
+        }
+        files.push(ImportedFile {
+            path,
+            hash: format!("{:x}", sha.finalize()),
+            size,
+            crc32,
+        });
+    }
+    if files.len() != expected.len() || beatmaps.is_empty() {
+        return Err(StorageError::Invalid(
+            "package has no valid beatmaps".into(),
+        ));
+    }
+    let mut ids = HashSet::new();
+    let names: std::collections::HashMap<_, _> = files
+        .iter()
+        .map(|file| (file.path.to_lowercase(), file.path.as_str()))
+        .collect();
+    for map in &mut beatmaps {
+        if !ids.insert(map.id) {
+            return Err(StorageError::Invalid("duplicate beatmap id".into()));
+        }
+        for resource in [&mut map.audio, &mut map.background, &mut map.video]
+            .into_iter()
+            .flatten()
+        {
+            *resource = names
+                .get(&resource.to_lowercase())
+                .ok_or_else(|| StorageError::Invalid("missing referenced resource".into()))?
+                .to_string();
+        }
+    }
+    Ok(ImportedPackage {
+        set_id,
+        files,
+        beatmaps,
+    })
+}
+
+fn resource(value: &str, path: &str) -> Result<String, StorageError> {
+    let value = value.trim().trim_matches('"');
+    let base = path.rsplit_once('/').map_or("", |(base, _)| base);
+    super::normalize_path(&if base.is_empty() {
+        value.into()
+    } else {
+        format!("{base}/{value}")
+    })
+}
+
+fn csv(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in line.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                fields.push(std::mem::take(&mut current));
+            }
+            _ => current.push(c),
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+fn parse_osu(
+    bytes: &[u8],
+    path: &str,
+    expected_set: u32,
+    checksum: String,
+) -> Result<ParsedBeatmap, StorageError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| StorageError::Invalid("unsupported osu metadata encoding".into()))?
+        .trim_start_matches('\u{feff}');
+    if !text.starts_with("osu file format v") {
+        return Err(StorageError::Invalid("invalid osu header".into()));
+    }
+    let mut map = ParsedBeatmap {
+        id: 0,
+        set_id: 0,
+        path: path.into(),
+        checksum,
+        audio: None,
+        background: None,
+        video: None,
+        mode: 0,
+        difficulty: String::new(),
+    };
+    let mut section = "";
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with("//") || line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line;
+            continue;
+        }
+        if section == "[Events]" {
+            let fields = csv(line);
+            if fields.len() >= 3 {
+                match fields[0].trim() {
+                    "0" | "Background" => {
+                        if map.background.is_none() {
+                            map.background = Some(resource(&fields[2], path)?);
+                        }
+                    }
+                    "1" | "Video" => {
+                        if map.video.is_some() {
+                            return Err(StorageError::Invalid("multiple video events".into()));
+                        }
+                        map.video = Some(resource(&fields[2], path)?);
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some((key, value)) = line.split_once(':') {
+            let value = value.trim();
+            match (section, key.trim()) {
+                ("[Metadata]", "BeatmapID") => {
+                    map.id = value
+                        .parse()
+                        .map_err(|_| StorageError::Invalid("invalid beatmap id".into()))?
+                }
+                ("[Metadata]", "BeatmapSetID") => {
+                    map.set_id = value
+                        .parse()
+                        .map_err(|_| StorageError::Invalid("invalid beatmapset id".into()))?
+                }
+                ("[Metadata]", "Version") => map.difficulty = value.into(),
+                ("[General]", "AudioFilename") => map.audio = Some(resource(value, path)?),
+                ("[General]", "Mode") => {
+                    map.mode = value
+                        .parse()
+                        .map_err(|_| StorageError::Invalid("invalid mode".into()))?
+                }
+                _ => {}
+            }
+        }
+    }
+    if map.id == 0 || map.set_id != expected_set || map.mode > 3 || map.audio.is_none() {
+        return Err(StorageError::Invalid(
+            "invalid beatmap identity or audio".into(),
+        ));
+    }
+    Ok(map)
+}

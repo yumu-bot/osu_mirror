@@ -1,0 +1,53 @@
+[package]
+name = "OsuBeatmapDownloader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[profile.release]
+lto = "off"
+opt-level = 0
+debug = false
+strip = "none"
+panic = "unwind"
+incremental = true
+codegen-units = 256
+
+[dependencies]
+# 异步运行时
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["full"] }
+reqwest = { version = "0.13", features = ["default", "cookies"] }
+futures = "0.3"
+cookie = "0.18"
+
+# 异常处理
+thiserror = "2"
+anyhow = "1"
+
+# 日志
+tracing = { version = "0.1" }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
+tracing-appender = "0.2"
+chrono = { version = "0.4", features = ["serde"] }
+
+# 服务器
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+utoipa = { version = "5", features = ["chrono", "uuid"] }
+utoipa-axum = "0.2"
+utoipa-scalar = "0.3"
+
+# 数据库
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "macros", "json"] }
+
+config = { version = "=0.15.19", default-features = false, features = ["toml"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
+crc32fast = "=1.5.0"
+sha2 = "=0.10.9"
+md-5 = "=0.10.6"
+
+# osu api
+rosu-v2 = { git = "https://github.com/MaxOhn/rosu-v2", branch = "lazer", default-features = false, features = ["cache", "macros", "aws-lc-rs"] }
