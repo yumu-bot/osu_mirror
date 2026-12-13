@@ -1,3 +1,4 @@
+mod actions;
 mod api;
 pub mod error;
 pub mod model;

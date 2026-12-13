@@ -15,7 +15,7 @@ use sqlx::postgres::PgPoolOptions;
 
 #[derive(Clone)]
 pub struct Db {
-    pool: sqlx::PgPool,
+    pub(crate) pool: sqlx::PgPool,
 }
 
 impl Db {

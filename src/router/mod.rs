@@ -1,8 +1,13 @@
+mod actions;
 mod admin;
+mod catalog;
 mod download;
 mod error;
+mod history;
 mod model;
+mod overview;
 mod public;
+mod usage;
 
 use std::{
     collections::HashMap,
@@ -290,10 +295,15 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
         .routes(routes!(public::health_ready));
 
     let admin = OpenApiRouter::new()
+        .merge(catalog::router())
+        .merge(actions::router())
+        .merge(history::router())
+        .merge(usage::router())
+        .merge(overview::router())
         .routes(routes!(admin::patch_beatmapset, admin::delete_beatmapset))
         .routes(routes!(admin::restore_beatmapset))
         .routes(routes!(admin::check_beatmapset))
-        .routes(routes!(admin::list_accounts, admin::create_account))
+        .routes(routes!(admin::create_account))
         .routes(routes!(admin::update_account, admin::delete_account))
         .routes(routes!(admin::start_cleanup))
         .routes(routes!(admin::get_cleanup))

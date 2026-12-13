@@ -103,6 +103,19 @@ impl IntoResponse for WebError {
     }
 }
 
+impl From<sqlx::Error> for WebError {
+    fn from(error: sqlx::Error) -> Self {
+        match &error {
+            sqlx::Error::RowNotFound => Self::not_found(MissingReason::Missing),
+            sqlx::Error::PoolTimedOut => Self::Unavailable,
+            other => {
+                tracing::error!(error = %other, "database query failed");
+                Self::Internal
+            }
+        }
+    }
+}
+
 impl From<DbError> for WebError {
     fn from(error: DbError) -> Self {
         match &error {

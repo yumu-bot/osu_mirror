@@ -104,7 +104,7 @@ async fn audit_with(
     }
 }
 
-async fn audit(state: &AppState, action: &str, object_type: &str, object_id: Option<i64>) {
+pub(super) async fn audit(state: &AppState, action: &str, object_type: &str, object_id: Option<i64>) {
     audit_with(state, action, object_type, object_id, "ok", None).await;
 }
 
@@ -390,24 +390,6 @@ async fn write_upload(
         (WebError::Internal, "upload sync failed")
     })?;
     Ok(written)
-}
-
-/// 获取下载账号列表.
-#[utoipa::path(
-    get,
-    path = "/api/admin/accounts",
-    tag = "admin",
-    responses(
-        (status = 200, body = [AccountInfo]),
-        (status = 401, body = ErrorBody),
-    ),
-    security(("bearer" = []))
-)]
-pub async fn list_accounts(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<AccountInfo>>, WebError> {
-    let rows = state.jobs.mirror.db.list_accounts().await?;
-    Ok(Json(rows.iter().map(AccountInfo::from_row).collect()))
 }
 
 /// 添加下载账号并设置每日下载限额.

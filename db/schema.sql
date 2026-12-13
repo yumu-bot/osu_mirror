@@ -45,6 +45,21 @@ CREATE INDEX IF NOT EXISTS beatmapsets_due_check_idx
     ON beatmapsets (next_check_at)
     WHERE update_enabled AND disabled_at IS NULL;
 
+-- 管理端谱面集列表: OFFSET 分页 + 白名单排序, 默认 updated_at DESC, id DESC.
+CREATE INDEX IF NOT EXISTS beatmapsets_updated_id_idx
+    ON beatmapsets (updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS beatmapsets_created_id_idx
+    ON beatmapsets (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS beatmapsets_last_updated_id_idx
+    ON beatmapsets (last_updated DESC NULLS LAST, id DESC);
+
+-- 筛选: source/status 等值组合, 以及显式 disabled=true 时的分页.
+CREATE INDEX IF NOT EXISTS beatmapsets_source_status_idx
+    ON beatmapsets (source, status);
+CREATE INDEX IF NOT EXISTS beatmapsets_disabled_updated_id_idx
+    ON beatmapsets (updated_at DESC, id DESC)
+    WHERE disabled_at IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS beatmaps (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     set_id bigint NOT NULL REFERENCES beatmapsets (id),
@@ -61,6 +76,8 @@ CREATE TABLE IF NOT EXISTS beatmaps (
 );
 
 CREATE INDEX IF NOT EXISTS beatmaps_set_idx ON beatmaps (set_id);
+-- 管理端列表按 set 聚合 active 计数, 覆盖索引避免回表.
+CREATE INDEX IF NOT EXISTS beatmaps_set_active_idx ON beatmaps (set_id, active);
 CREATE INDEX IF NOT EXISTS beatmaps_blob_idx ON beatmaps (osu_blob_hash) WHERE active;
 
 CREATE TABLE IF NOT EXISTS beatmapset_files (
@@ -76,6 +93,8 @@ CREATE TABLE IF NOT EXISTS beatmapset_files (
 );
 
 CREATE INDEX IF NOT EXISTS beatmapset_files_blob_idx ON beatmapset_files (blob_hash);
+-- 管理端列表按 set 聚合文件数与总大小, 覆盖索引避免回表.
+CREATE INDEX IF NOT EXISTS beatmapset_files_set_size_idx ON beatmapset_files (set_id, size);
 
 CREATE TABLE IF NOT EXISTS jobs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -107,6 +126,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_dedup_key
 CREATE INDEX IF NOT EXISTS jobs_due_idx ON jobs (run_after) WHERE state = 'queued';
 CREATE INDEX IF NOT EXISTS jobs_lease_idx ON jobs (lease_expires_at) WHERE state = 'running';
 CREATE INDEX IF NOT EXISTS jobs_set_idx ON jobs (beatmapset_id) WHERE state IN ('queued', 'running');
+-- 历史列表按 id 倒序分页, 配合 kind/state/set 筛选.
+CREATE INDEX IF NOT EXISTS jobs_kind_id_idx ON jobs (kind, id DESC);
+CREATE INDEX IF NOT EXISTS jobs_state_id_idx ON jobs (state, id DESC);
+CREATE INDEX IF NOT EXISTS jobs_set_id_idx ON jobs (beatmapset_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS managed_files (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -129,6 +152,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS managed_files_active_path_key
     WHERE status IN ('planned', 'present', 'deleting');
 
 CREATE INDEX IF NOT EXISTS managed_files_owner_idx ON managed_files (owner_job_id);
+CREATE INDEX IF NOT EXISTS managed_files_owner_id_idx ON managed_files (owner_job_id, id DESC);
 CREATE INDEX IF NOT EXISTS managed_files_expiry_idx
     ON managed_files (expires_at)
     WHERE status IN ('planned', 'present');
@@ -252,3 +276,8 @@ CREATE TABLE IF NOT EXISTS admin_events (
 );
 
 CREATE INDEX IF NOT EXISTS admin_events_at_idx ON admin_events (at);
+-- 历史列表按 id 倒序分页, 配合 action/result/object 筛选.
+CREATE INDEX IF NOT EXISTS admin_events_action_id_idx ON admin_events (action, id DESC);
+CREATE INDEX IF NOT EXISTS admin_events_result_id_idx ON admin_events (result, id DESC);
+CREATE INDEX IF NOT EXISTS admin_events_object_id_idx
+    ON admin_events (object_type, object_id, id DESC);

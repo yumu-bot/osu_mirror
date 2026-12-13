@@ -459,7 +459,9 @@ impl Jobs {
             .await?;
             return Ok(serde_json::json!({"changed":false,"skipped":"upload update disabled"}));
         }
-        if job.row.kind == JobKind::CheckUpdate && set.ready {
+        // force 跳过“上游内容未变化”的快速返回, 但仍走完整下载、导入和 CAS 发布;
+        // 不在此处清空 ready 或删除旧索引.
+        if job.row.kind == JobKind::CheckUpdate && set.ready && !payload.force {
             let old: Option<UpstreamSnapshot> = serde_json::from_value(set.metadata.clone()).ok();
             if old
                 .as_ref()
