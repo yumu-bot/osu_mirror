@@ -481,9 +481,8 @@ async fn update_item(state: &AppState, set_id: u32, update_enabled: bool) -> Act
 }
 
 pub(super) fn router() -> OpenApiRouter<super::AppState> {
-    OpenApiRouter::new().routes(routes!(
-        cache_beatmapset,
-        redownload_beatmapset,
-        batch_beatmapsets
-    ))
+    OpenApiRouter::new()
+        .routes(routes!(cache_beatmapset))
+        .routes(routes!(redownload_beatmapset))
+        .routes(routes!(batch_beatmapsets))
 }
