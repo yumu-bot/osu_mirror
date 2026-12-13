@@ -1,0 +1,34 @@
+name: update
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+jobs:
+  build:
+    runs-on: self-hosted
+    steps:
+      - name: Set up repository
+        run: |
+          cd ~/code/osu_mirror
+          git fetch --all
+          git reset --hard origin/master
+          git pull
+          git lfs pull
+
+      - name: Build project
+        run: |
+          cd ~/code/osu_mirror
+          cargo b -r
+
+  update:
+    runs-on: self-hosted
+    needs: build
+    if: needs.build.result == 'success'
+    steps:
+      - name: Update
+        run: |
+          mv ~/mirror/OsuBeatmapDownloader ~/mirror/OsuBeatmapDownloader.bak
+          mv ~/code/osu_mirror/target/release/OsuBeatmapDownloader ~/mirror/
+          sudo systemctl restart mirror
