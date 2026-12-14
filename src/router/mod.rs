@@ -284,6 +284,7 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
         .routes(routes!(public::download_video))
         .routes(routes!(public::download_osu))
         .routes(routes!(public::download_audio))
+        .routes(routes!(public::download_file))
         .routes(routes!(public::get_job))
         .layer(middleware::from_fn_with_state(
             state.clone(),

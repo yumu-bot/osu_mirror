@@ -140,7 +140,7 @@ pub async fn download_beatmap(
     let set = match mirror.request_beatmap(id).await {
         Ok(set) => set,
         Err(MirrorError::Unavailable) => {
-            return Err(classify_beatmap_unavailable(&state.jobs, id, None).await);
+            return Err(classify_beatmap_unavailable(&state.jobs, id, ResourceLookup::Any).await);
         }
         Err(err) => return Err(err.into()),
     };
@@ -152,7 +152,7 @@ pub async fn download_beatmap(
         Ok(archive) => archive,
         Err(MirrorError::Unavailable) => {
             guard.finish().await;
-            return Err(classify_beatmap_unavailable(&state.jobs, id, None).await);
+            return Err(classify_beatmap_unavailable(&state.jobs, id, ResourceLookup::Any).await);
         }
         Err(err) => {
             guard.finish().await;
@@ -436,6 +436,37 @@ pub async fn download_audio(
     .await
 }
 
+/// 下载指定谱面所属谱面集中的任意文件 (大小写不敏感).
+#[utoipa::path(
+    get,
+    path = "/api/beatmaps/{id}/file/{*name}",
+    tag = "public",
+    params(
+        ("id" = u32, Path, description = "beatmap id"),
+        ("name" = String, Path, description = "谱面集内的相对文件路径 (大小写不敏感)"),
+    ),
+    responses(
+        (status = 200, description = "目标文件; HEAD 返回相同头部且无正文"),
+        (status = 206, description = "单 Range 部分内容, 带 Content-Range"),
+        (status = 304, description = "If-None-Match 命中, 无正文"),
+        (status = 400, description = "路径参数非法"),
+        (status = 404, description = "未就绪时附带活跃任务的 job_id, 可通过 /api/jobs/{id} 查询", body = ErrorBody),
+        (status = 416, description = "Range 不可满足, 带 Content-Range: bytes */总大小"),
+        (status = 429, description = "请求过于频繁, 按 Retry-After 重试", body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    )
+)]
+pub async fn download_file(
+    State(state): State<AppState>,
+    Path((id, name)): Path<(u32, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, WebError> {
+    let normalized = crate::storage::normalize_path(&name)
+        .map_err(|_| WebError::BadRequest("invalid file path".into()))?;
+    file_download(&state, id, &normalized, method == Method::HEAD, &headers).await
+}
+
 /// 查询谱面集准备任务或谱面解析任务的状态.
 #[utoipa::path(
     get,
@@ -543,7 +574,8 @@ async fn resource_download(
     if let Err(err) = mirror.request_beatmap(beatmap_id).await {
         return Err(match err {
             MirrorError::Unavailable => {
-                classify_beatmap_unavailable(&state.jobs, beatmap_id, Some(kind)).await
+                classify_beatmap_unavailable(&state.jobs, beatmap_id, ResourceLookup::Kind(kind))
+                    .await
             }
             other => other.into(),
         });
@@ -555,7 +587,12 @@ async fn resource_download(
         Ok(file) => file,
         Err(MirrorError::Unavailable) => {
             guard.finish().await;
-            return Err(classify_beatmap_unavailable(&state.jobs, beatmap_id, Some(kind)).await);
+            return Err(classify_beatmap_unavailable(
+                &state.jobs,
+                beatmap_id,
+                ResourceLookup::Kind(kind),
+            )
+            .await);
         }
         Err(err) => {
             guard.finish().await;
@@ -568,6 +605,56 @@ async fn resource_download(
         Arc::new(DownloadSource::Resource(file)),
         DownloadMeta {
             filename: &name,
+            content_type,
+        },
+        head_only,
+        headers,
+        guard,
+        state.shutdown.clone(),
+    )
+    .await
+}
+
+async fn file_download(
+    state: &AppState,
+    beatmap_id: u32,
+    name: &str,
+    head_only: bool,
+    headers: &HeaderMap,
+) -> Result<Response, WebError> {
+    let mirror = &state.jobs.mirror;
+    if let Err(err) = mirror.request_beatmap(beatmap_id).await {
+        return Err(match err {
+            MirrorError::Unavailable => {
+                classify_beatmap_unavailable(&state.jobs, beatmap_id, ResourceLookup::File(name))
+                    .await
+            }
+            other => other.into(),
+        });
+    }
+    let ttl = lease_ttl(&state.jobs);
+    let guard =
+        ReadGuard::begin(mirror, ttl, state.shutdown.clone(), state.cleanup.clone()).await?;
+    let file = match mirror.beatmap_file(guard.token(), beatmap_id, name, ttl).await {
+        Ok(file) => file,
+        Err(MirrorError::Unavailable) => {
+            guard.finish().await;
+            return Err(
+                classify_beatmap_unavailable(&state.jobs, beatmap_id, ResourceLookup::File(name))
+                    .await,
+            );
+        }
+        Err(err) => {
+            guard.finish().await;
+            return Err(err.into());
+        }
+    };
+    let filename = file.name.rsplit('/').next().unwrap_or("file").to_string();
+    let content_type = resource_content_type(&filename);
+    stream_response(
+        Arc::new(DownloadSource::Resource(file)),
+        DownloadMeta {
+            filename: &filename,
             content_type,
         },
         head_only,
@@ -597,7 +684,7 @@ fn resource_content_type(name: &str) -> &'static str {
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "osu" => "text/plain; charset=utf-8",
+        "osu" | "osb" => "text/plain; charset=utf-8",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -660,10 +747,16 @@ async fn classify_set_unavailable(jobs: &Jobs, official_id: u32) -> WebError {
     }
 }
 
+enum ResourceLookup<'a> {
+    Any,
+    Kind(ResourceKind),
+    File(&'a str),
+}
+
 async fn classify_beatmap_unavailable(
     jobs: &Jobs,
     beatmap_id: u32,
-    kind: Option<ResourceKind>,
+    lookup: ResourceLookup<'_>,
 ) -> WebError {
     let db = &jobs.mirror.db;
     let map = match db.resolve_beatmap(beatmap_id as i64).await {
@@ -687,12 +780,19 @@ async fn classify_beatmap_unavailable(
             };
             return classify_set_unavailable(jobs, official_id).await;
         }
-        let has_ref = match kind {
-            Some(ResourceKind::Osu) => map.osu_blob_hash.is_some(),
-            Some(ResourceKind::Audio) => map.audio_path.is_some(),
-            Some(ResourceKind::Background) => map.background_path.is_some(),
-            Some(ResourceKind::Video) => map.video_path.is_some(),
-            None => true,
+        let has_ref = match lookup {
+            ResourceLookup::Kind(ResourceKind::Osu) => map.osu_blob_hash.is_some(),
+            ResourceLookup::Kind(ResourceKind::Audio) => map.audio_path.is_some(),
+            ResourceLookup::Kind(ResourceKind::Background) => map.background_path.is_some(),
+            ResourceLookup::Kind(ResourceKind::Video) => map.video_path.is_some(),
+            ResourceLookup::File(name) => {
+                let target = name.to_lowercase();
+                match db.set_files(set.id).await {
+                    Ok(files) => files.iter().any(|file| file.path.to_lowercase() == target),
+                    Err(err) => return err.into(),
+                }
+            }
+            ResourceLookup::Any => true,
         };
         return if has_ref {
             WebError::Unavailable

@@ -303,6 +303,41 @@ impl Mirror {
                 .find(|file| Some(&file.path) == map.video_path.as_ref()),
         }
         .ok_or(MirrorError::Unavailable)?;
+        self.load_resource_file(token, &set, file, ttl).await
+    }
+
+    pub async fn beatmap_file(
+        &self,
+        token: LeaseToken,
+        beatmap_id: u32,
+        name: &str,
+        ttl: Duration,
+    ) -> Result<model::ResourceFile, MirrorError> {
+        let set = self.request_beatmap(beatmap_id).await?;
+        let map = self
+            .db
+            .resolve_beatmap(beatmap_id as i64)
+            .await?
+            .filter(|map| map.active && map.set_id == set.id)
+            .ok_or(MirrorError::Unavailable)?;
+        let files = self.db.set_files(set.id).await?;
+        let target = name.to_lowercase();
+        let file = files
+            .iter()
+            .find(|file| file.path == name)
+            .or_else(|| files.iter().find(|file| file.path.to_lowercase() == target))
+            .ok_or(MirrorError::Unavailable)?;
+        let _ = map;
+        self.load_resource_file(token, &set, file, ttl).await
+    }
+
+    async fn load_resource_file(
+        &self,
+        token: LeaseToken,
+        set: &BeatmapsetRow,
+        file: &BeatmapsetFileRow,
+        ttl: Duration,
+    ) -> Result<model::ResourceFile, MirrorError> {
         self.db
             .acquire_blob_refs(
                 token,
