@@ -1,7 +1,3 @@
-//! 管理后台的主动缓存, 强制重新下载与批量操作.
-//!
-//! 所有操作仅复用现有任务去重与租约机制, 不直接改写 beatmapsets 的索引或文件.
-
 use std::collections::HashSet;
 
 use axum::{
@@ -25,7 +21,6 @@ use super::{
     model::{ErrorBody, MissingReason},
 };
 
-/// 单次批量操作最多处理的谱面集数量.
 const BATCH_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
@@ -50,31 +45,21 @@ impl BatchAction {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct BatchSetRequest {
-    /// 批量动作: cache / disable / restore / update_enabled.
     pub action: BatchAction,
-    /// 官方谱面集 ID, 单次最多 100 个.
     pub set_ids: Vec<u32>,
-    /// `update_enabled` 动作必填; 其余动作忽略.
     #[serde(default)]
     pub update_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ActionItem {
-    /// 官方谱面集 ID.
     pub set_id: u32,
-    /// 该条操作是否成功.
     pub ok: bool,
-    /// queued / running / ready / queued_after_running / disabled /
-    /// already_disabled / restored / already_enabled / updated / skipped / failed
     pub status: String,
-    /// 关联的后台任务; 已缓存或直接修改元数据时省略.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<i64>,
-    /// 是否复用了已有任务或已有状态.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reused: Option<bool>,
-    /// 单条失败原因.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -82,11 +67,9 @@ pub struct ActionItem {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BatchResult {
     pub action: String,
-    /// 请求中的谱面集数量.
     pub requested: u64,
     pub succeeded: u64,
     pub failed: u64,
-    /// 与请求顺序一致, 每个 set_id 一条结果.
     pub results: Vec<ActionItem>,
 }
 
@@ -123,7 +106,6 @@ fn failed_item(set_id: u32, status: &str, error: String) -> ActionItem {
     }
 }
 
-/// 单条失败也写入现有 admin_events, 便于操作历史排查批量中的部分失败.
 async fn audit_failure(state: &AppState, action: &str, set_id: u32, detail: &str) {
     if let Err(error) = state
         .jobs
@@ -177,7 +159,7 @@ fn action_error(error: JobsError) -> WebError {
     }
 }
 
-/// 主动缓存指定谱面集; 已就绪时直接返回, 不重复投递.
+/// 主动缓存指定谱面集.
 #[utoipa::path(
     post,
     path = "/api/admin/beatmapsets/{id}/cache",
@@ -205,7 +187,6 @@ pub async fn cache_beatmapset(
         if set.is_disabled() {
             return Err(WebError::Conflict("beatmapset is disabled".into()));
         }
-        // 已就绪时缓存是幂等 no-op, 不应被 upload 的官方覆盖保护拦截.
         if !set.ready && set.source == SetSource::Upload && !set.update_enabled {
             return Err(WebError::Conflict("upload update disabled".into()));
         }
@@ -233,7 +214,7 @@ pub async fn cache_beatmapset(
     Ok((code, Json(item)))
 }
 
-/// 强制重新下载指定谱面集; 不清空 ready, 不提前删除旧文件, 并保留 upload 发布保护.
+/// 强制重新下载指定谱面集.
 #[utoipa::path(
     post,
     path = "/api/admin/beatmapsets/{id}/redownload",
@@ -284,7 +265,7 @@ pub async fn redownload_beatmapset(
     ))
 }
 
-/// 批量缓存, 禁用, 恢复或开关自动更新; 单次最多 100 个并逐条返回结果.
+/// 批量操作谱面集.
 #[utoipa::path(
     post,
     path = "/api/admin/beatmapsets/batch",

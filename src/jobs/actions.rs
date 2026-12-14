@@ -8,8 +8,6 @@ use super::{
 use crate::db::{DbError, JobKind, JobSpec, JobState, SetSource};
 
 impl Jobs {
-    /// 主动缓存: 已就绪直接返回; 未建档或未就绪时提交 prepare 任务.
-    /// 复用 `prepare:{id}` 去重键, 并遵循 scheduler.max_queued 队列上限.
     pub async fn cache_set(&self, official_id: u32) -> Result<CacheOutcome, JobsError> {
         if official_id == 0 {
             return Err(JobsError::Invalid("invalid set id".into()));
@@ -32,7 +30,6 @@ impl Jobs {
                     state: CacheState::Ready,
                 });
             }
-            // 上传且关闭更新时不得被官方包隐式覆盖, 与发布保护保持一致.
             if set.source == SetSource::Upload && !set.update_enabled {
                 return Err(JobsError::Invalid("upload update disabled".into()));
             }
@@ -58,10 +55,6 @@ impl Jobs {
         })
     }
 
-    /// 强制重新下载: 在普通 update_check 语义上携带 force 标记.
-    /// 只重新拉取并走原有 CAS 发布流程, 不清空 ready, 不提前删除旧文件.
-    /// 与普通检查共用 `check:{id}` 去重键; 若正在运行的普通任务无法被提级,
-    /// 则改投 `redownload:{id}` 后续任务, 保证 force 不被静默丢弃.
     pub async fn force_redownload(&self, official_id: u32) -> Result<RedownloadOutcome, JobsError> {
         if official_id == 0 {
             return Err(JobsError::Invalid("invalid set id".into()));
@@ -79,7 +72,6 @@ impl Jobs {
             return Err(JobsError::Invalid("upload update disabled".into()));
         }
 
-        // 已有 force 任务时不重复投递, 直接复用其执行进度.
         if let Some((job_id, status)) = self.active_force_job(set.id).await? {
             return Ok(RedownloadOutcome {
                 set_id: set.id,
@@ -123,7 +115,6 @@ impl Jobs {
             .await?
             .ok_or_else(|| JobsError::Invalid("job disappeared".into()))?;
 
-        // 并发请求可能已投递/复用 force 任务, 直接沿用.
         if matches!(active.state, JobState::Queued | JobState::Running)
             && active
                 .metadata
@@ -145,7 +136,6 @@ impl Jobs {
             });
         }
 
-        // 复用了已排队任务: 在启动前合并 force, 不创建第二个任务.
         if active.state == JobState::Queued {
             let upgraded = sqlx::query_as::<_, (i64,)>(
                 "UPDATE jobs
@@ -170,8 +160,7 @@ impl Jobs {
             }
         }
 
-        // 竞态下任务可能已进入 running 并开始解析旧 metadata; 再投递一个带
-        // 独立去重键的 force 任务, 由 set 级领取互斥保证不并发执行.
+        // 原任务可能已进入 running, 改投独立去重键的 force 任务等待 set 级互斥.
         let mut follow = JobSpec::new(
             JobKind::CheckUpdate,
             format!("redownload:{official_id}"),
@@ -197,7 +186,6 @@ impl Jobs {
         })
     }
 
-    /// 返回该 set 上仍在队列/执行中的 force 检查任务.
     async fn active_force_job(&self, set_id: i64) -> Result<Option<(i64, String)>, JobsError> {
         let row = sqlx::query_as::<_, (i64, String)>(
             "SELECT id, state FROM jobs

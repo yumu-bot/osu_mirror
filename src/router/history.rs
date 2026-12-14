@@ -172,7 +172,6 @@ struct CleanupHistoryRow {
     report: Option<JsonValue>,
 }
 
-/// 列表分页信息; next_cursor 为本次返回的最后一条 id, 下一页按 id 继续倒序.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HistoryPagination {
     pub limit: u32,
@@ -211,7 +210,6 @@ pub struct AdminEventPage {
     pub pagination: HistoryPagination,
 }
 
-/// 任务历史列表项; set_id 是官方谱面集 id, beatmapset_id 是内部 id.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct JobHistoryItem {
     pub id: i64,
@@ -356,77 +354,56 @@ pub struct CleanupHistoryPage {
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct AdminEventQuery {
-    /// 上一页最后一条 id; 不传时从最新记录开始
     pub cursor: Option<i64>,
-    /// 每页条数, 默认 50, 最大 200
     pub limit: Option<u32>,
     pub action: Option<String>,
     pub object_type: Option<String>,
     pub object_id: Option<i64>,
     #[serde(alias = "status")]
     pub result: Option<String>,
-    /// 官方谱面集 id; upload 审计按官方 id, 其余谱面 action 按内部 id 兼容匹配
     pub set_id: Option<u32>,
-    /// 起始时间 (含)
     #[serde(alias = "since")]
     pub from: Option<DateTime<Utc>>,
-    /// 结束时间 (不含)
     #[serde(alias = "until")]
     pub to: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct JobHistoryQuery {
-    /// 上一页最后一条 id; 不传时从最新记录开始
     pub cursor: Option<i64>,
-    /// 每页条数, 默认 50, 最大 200
     pub limit: Option<u32>,
-    /// 官方谱面集 id
     pub set_id: Option<u32>,
-    /// prepare_set, check_update, import, cleanup, resolve_beatmap, read
     #[serde(alias = "action")]
     pub kind: Option<String>,
-    /// queued, running, succeeded, failed, cancelled
     #[serde(alias = "status")]
     pub state: Option<String>,
-    /// 创建时间起始 (含)
     #[serde(alias = "since")]
     pub from: Option<DateTime<Utc>>,
-    /// 创建时间结束 (不含)
     #[serde(alias = "until")]
     pub to: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct JobFileQuery {
-    /// 上一页最后一条 id; 不传时从最新记录开始
     pub cursor: Option<i64>,
-    /// 每页条数, 默认 50, 最大 200
     pub limit: Option<u32>,
-    /// staging, download, extract, orphan, other
     pub category: Option<String>,
-    /// planned, present, deleting, deleted, error
     pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct CleanupHistoryQuery {
-    /// 上一页最后一条 id; 不传时从最新记录开始
     pub cursor: Option<i64>,
-    /// 每页条数, 默认 50, 最大 200
     pub limit: Option<u32>,
-    /// queued, running, succeeded, failed, cancelled
     #[serde(alias = "status")]
     pub state: Option<String>,
-    /// 创建时间起始 (含)
     #[serde(alias = "since")]
     pub from: Option<DateTime<Utc>>,
-    /// 创建时间结束 (不含)
     #[serde(alias = "until")]
     pub to: Option<DateTime<Utc>>,
 }
 
-/// 读取现有 admin_events 审计记录, 按 id 倒序游标分页.
+/// 分页查询审计事件.
 #[utoipa::path(
     get,
     path = "/api/admin/admin-events",
@@ -610,7 +587,7 @@ pub async fn list_job_files(
     }))
 }
 
-/// 安全取消任务: 排队任务立即取消, 运行任务只标记取消请求, 由执行者在安全检查点结算.
+/// 取消指定任务.
 #[utoipa::path(
     post,
     path = "/api/admin/jobs/{id}/cancel",
@@ -635,7 +612,6 @@ pub async fn cancel_job(
     if !matches!(job.state, JobState::Queued | JobState::Running) {
         return Err(WebError::Conflict("job is already finished".into()));
     }
-    // cancel_job 只改 queued/running; 先读后写的竞态由该条件更新兜底.
     if !db.cancel_job(id).await? {
         return Err(WebError::Conflict("job is not cancellable".into()));
     }
@@ -651,8 +627,7 @@ pub async fn cancel_job(
     }))
 }
 
-/// 安全重试已失败或已取消的任务: 保留原去重键但只在该键无活跃任务时新建,
-/// 导入任务还会确认上传包仍在并重新挂到新任务名下.
+/// 重试已失败或已取消的任务.
 #[utoipa::path(
     post,
     path = "/api/admin/jobs/{id}/retry",
@@ -679,7 +654,7 @@ pub async fn retry_job(
             "job can only be retried after it failed or was cancelled".into(),
         ));
     }
-    // read 租约由持有者续约和释放, 没有 worker 会领取, 重试只会留下永不执行的任务.
+    // read 租约无 worker 领取, 不能重试.
     if job.kind == JobKind::Read {
         return Err(WebError::Conflict("read leases cannot be retried".into()));
     }
@@ -692,7 +667,6 @@ pub async fn retry_job(
     } else {
         None
     };
-    // 清理报告的旧内容只属于源任务, 新任务应从空报告开始.
     let mut retry_metadata = job.metadata.clone();
     if job.kind == JobKind::Cleanup
         && let Some(object) = retry_metadata.as_object_mut()
@@ -907,7 +881,6 @@ fn validate_range(from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Res
     Ok(())
 }
 
-/// 本模块完整 /api/admin 路由; 鉴权由上层 admin router 的 guard 统一挂载.
 pub(super) fn router() -> utoipa_axum::router::OpenApiRouter<super::AppState> {
     let router = OpenApiRouter::new();
     let router = router.routes(routes!(list_admin_events));

@@ -39,8 +39,7 @@ const API_QUERY_STATES: &[&str] = &["queued", "running", "done", "failed", "canc
 const API_SOURCES: &[&str] = &["background", "admin"];
 const API_EVENT_STATES: &[&str] = &["reserved", "sent", "failed", "not_sent", "unknown"];
 
-// osu_session 永远不会出现在查询列中, 账号接口只暴露 "是否有可用会话".
-// 额度用 u.used 表示, 列表, 详情和 count 共用同一份 FROM 与筛选条件.
+// 不查询 osu_session, 只暴露 has_session.
 const ACCOUNT_USAGE_COLUMNS: &str = r#"
 SELECT a.id,
        a.name,
@@ -169,33 +168,22 @@ LEFT JOIN api_queries q ON q.id = e.query_id
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UsagePagination {
-    /// 本次返回的数量上限
     pub limit: u32,
-    /// 是否还有更早的记录
     pub has_more: bool,
-    /// 下一页游标; 没有更多记录时为 null
     pub next_cursor: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct AccountListQuery {
-    /// 页码, 从 1 开始, 默认 1
     pub page: Option<u32>,
-    /// 每页数量, 默认 50, 最大 200
     pub page_size: Option<u32>,
-    /// 账号 ID 精确过滤
     pub id: Option<i64>,
-    /// 账号名称模糊过滤 (不区分大小写)
     #[serde(alias = "keyword")]
     pub q: Option<String>,
-    /// 是否启用
     pub enabled: Option<bool>,
-    /// 账号状态: available/cooling/exhausted/disabled/missing_session
     pub status: Option<String>,
-    /// 创建时间下界 (含), 兼容 from
     #[serde(alias = "from")]
     pub created_after: Option<DateTime<Utc>>,
-    /// 创建时间上界 (不含), 兼容 to
     #[serde(alias = "to")]
     pub created_before: Option<DateTime<Utc>>,
 }
@@ -204,21 +192,15 @@ pub struct AccountListQuery {
 pub struct AccountSummary {
     pub id: i64,
     pub name: String,
-    /// available/cooling/exhausted/disabled/missing_session
     pub status: String,
-    /// 仅表示是否存在非空会话, 不返回任何凭据内容
     pub has_session: bool,
     pub enabled: bool,
     pub daily_limit: i32,
-    /// 最近 24 小时已占用额度 (not_sent 不计数)
     pub used: i64,
-    /// 最近 24 小时剩余额度
     pub remaining: i64,
-    /// used / daily_limit
     pub usage_ratio: f64,
     pub cooldown_until: Option<DateTime<Utc>>,
     pub last_selected_at: Option<DateTime<Utc>>,
-    /// 最近一次成功占用额度的时间
     pub last_reserved_at: Option<DateTime<Utc>>,
     pub session_updated_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
@@ -228,15 +210,12 @@ pub struct AccountSummary {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountQuota {
-    /// 额度统计窗口, 固定 24 小时
     pub window_hours: i64,
     pub daily_limit: i32,
     pub used: i64,
     pub remaining: i64,
     pub usage_ratio: f64,
-    /// 额度耗尽时, 最早一笔计数事件滑出窗口的时间
     pub next_slot_at: Option<DateTime<Utc>>,
-    /// 综合冷却和额度后的最早可用时间; 停用或无会话时为 null
     pub next_available_at: Option<DateTime<Utc>>,
 }
 
@@ -249,11 +228,9 @@ pub struct AccountEventStats {
     pub failed: i64,
     pub not_sent: i64,
     pub unknown: i64,
-    /// 最近 24 小时成功下载的字节数
     pub bytes: i64,
     pub last_reserved_at: Option<DateTime<Utc>>,
     pub last_finished_at: Option<DateTime<Utc>>,
-    /// 最近 1 小时该账号触发的限流事件数
     pub rate_limited_1h: i64,
 }
 
@@ -266,13 +243,9 @@ pub struct AccountDetail {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UsagePagePagination {
-    /// 当前页码, 从 1 开始
     pub page: u32,
-    /// 每页数量
     pub page_size: u32,
-    /// 满足筛选条件的总记录数
     pub total: i64,
-    /// 总页数; 总行数为 0 时为 0
     pub total_pages: i64,
 }
 
@@ -284,22 +257,16 @@ pub struct AccountPage {
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct DownloadEventListQuery {
-    /// 只返回 id 小于该值的历史记录; 结果按 id 倒序
     pub cursor: Option<i64>,
-    /// 数量, 默认 50, 最大 200
     pub limit: Option<u32>,
     pub account_id: Option<i64>,
     pub beatmapset_id: Option<i64>,
     pub job_id: Option<i64>,
-    /// 事件状态: reserved/succeeded/failed/not_sent/unknown
     #[serde(alias = "status")]
     pub state: Option<String>,
-    /// 是否为冷却探测请求
     pub probe: Option<bool>,
-    /// reserved_at 下界 (含), 兼容 from
     #[serde(alias = "from")]
     pub since: Option<DateTime<Utc>>,
-    /// reserved_at 上界 (不含), 兼容 to
     #[serde(alias = "to")]
     pub until: Option<DateTime<Utc>>,
 }
@@ -308,7 +275,6 @@ pub struct DownloadEventListQuery {
 pub struct DownloadEventInfo {
     pub id: i64,
     pub account_id: i64,
-    /// 账号名称快照; 账号已被清理时为 null
     pub account_name: Option<String>,
     pub beatmapset_id: Option<i64>,
     pub job_id: Option<i64>,
@@ -327,25 +293,18 @@ pub struct DownloadEventPage {
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct ApiQueryListQuery {
-    /// 只返回 id 小于该值的历史记录; 结果按 id 倒序
     pub cursor: Option<i64>,
-    /// 数量, 默认 50, 最大 200
     pub limit: Option<u32>,
-    /// 查询类型: set_lookup/beatmap_resolve/upload_validate/consistency_check
     #[serde(alias = "action")]
     pub kind: Option<String>,
-    /// 查询状态: queued/running/done/failed/cancelled
     #[serde(alias = "status")]
     pub state: Option<String>,
     pub job_id: Option<i64>,
     pub set_id: Option<i64>,
     pub beatmap_id: Option<i64>,
-    /// 去重键精确过滤
     pub dedup_key: Option<String>,
-    /// requested_at 下界 (含), 兼容 from
     #[serde(alias = "from")]
     pub since: Option<DateTime<Utc>>,
-    /// requested_at 上界 (不含), 兼容 to
     #[serde(alias = "to")]
     pub until: Option<DateTime<Utc>>,
 }
@@ -367,7 +326,6 @@ pub struct ApiQueryInfo {
     pub finished_at: Option<DateTime<Utc>>,
     pub known_missing_until: Option<DateTime<Utc>>,
     pub result_summary: Option<String>,
-    /// 上游查询的附加上下文, 不含账号会话等凭据
     pub metadata: Value,
 }
 
@@ -379,20 +337,14 @@ pub struct ApiQueryPage {
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct ApiRequestEventListQuery {
-    /// 只返回 id 小于该值的历史记录; 结果按 id 倒序
     pub cursor: Option<i64>,
-    /// 数量, 默认 50, 最大 200
     pub limit: Option<u32>,
     pub query_id: Option<i64>,
-    /// 请求来源: background/admin
     pub source: Option<String>,
-    /// 事件状态: reserved/sent/failed/not_sent/unknown
     #[serde(alias = "status")]
     pub state: Option<String>,
-    /// reserved_at 下界 (含), 兼容 from
     #[serde(alias = "from")]
     pub since: Option<DateTime<Utc>>,
-    /// reserved_at 上界 (不含), 兼容 to
     #[serde(alias = "to")]
     pub until: Option<DateTime<Utc>>,
 }
@@ -401,7 +353,6 @@ pub struct ApiRequestEventListQuery {
 pub struct ApiRequestEventInfo {
     pub id: i64,
     pub query_id: Option<i64>,
-    /// 关联查询的类型; 查询记录不存在时为 null
     pub query_kind: Option<String>,
     pub source: String,
     pub state: String,
@@ -417,13 +368,9 @@ pub struct ApiRequestEventPage {
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct CooldownListQuery {
-    /// 冷却作用域精确过滤, 例如 ip/api
     pub scope: Option<String>,
-    /// true 只看仍未到期的, false 只看已到期的
     pub active: Option<bool>,
-    /// 冷却结束时间下界 (含)
     pub until_after: Option<DateTime<Utc>>,
-    /// 记录更新时间下界 (含)
     pub updated_since: Option<DateTime<Utc>>,
 }
 
@@ -434,9 +381,7 @@ pub struct CooldownInfo {
     pub backoff_level: i32,
     pub reason: Option<String>,
     pub updated_at: DateTime<Utc>,
-    /// 当前是否仍在冷却中
     pub active: bool,
-    /// 距离冷却结束的剩余秒数, 已到期为 0
     pub remaining_seconds: i64,
 }
 
@@ -1119,7 +1064,6 @@ pub async fn list_cooldowns(
     }))
 }
 
-/// 本模块完整 /api/admin 路由; 鉴权由上层 admin router 的 guard 统一挂载.
 pub(super) fn router() -> OpenApiRouter<super::AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_accounts))

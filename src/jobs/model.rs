@@ -7,7 +7,6 @@ pub struct JobPayload {
     pub beatmap_id: Option<u32>,
     pub upload_path: Option<String>,
     pub admin: bool,
-    /// 跳过“内容未变化”的快速返回, 强制重新拉取并发布.
     pub force: bool,
 }
 

@@ -1,14 +1,3 @@
-//! 管理后台本地目录查询.
-//!
-//! 全部查询只读本地数据库, 不回源: 谱面集/谱面/文件列表以及谱面集管理详情.
-//! 列表统一使用 page/page_size 页码分页 (默认 50, 上限 200), 返回
-//! `items + pagination{page,page_size,total,total_pages}`; 谱面集列表先分页,
-//! 再只对当页集合聚合数量/大小. 详情只返回统计, 明细通过
-//! `/api/admin/beatmapsets/{id}/beatmaps` 与 `/api/admin/beatmapsets/{id}/files`
-//! 分页获取, 避免详情返回无限量数组.
-//!
-//! 默认列表包含已禁用和未就绪的谱面集; `disabled` / `ready` 仅用于显式过滤.
-
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -29,7 +18,6 @@ const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 200;
 const LIKE_ESCAPE: &str = " ESCAPE '\\'";
 
-/// 保留原始 `page` 语义; 返回值依次为 page, page_size, LIMIT, OFFSET.
 fn page_params(page: Option<u32>, page_size: Option<u32>) -> (u32, u32, i64, i64) {
     let page = page.unwrap_or(1).max(1);
     let page_size = page_size
@@ -75,7 +63,6 @@ fn normalize_role(value: Option<String>) -> Result<Option<String>, WebError> {
     }
 }
 
-/// 转义 LIKE 通配符, 配合 `ESCAPE '\'` 做字面量关键词匹配.
 fn like_pattern(keyword: &str) -> String {
     let mut pattern = String::with_capacity(keyword.len() + 2);
     pattern.push('%');
@@ -168,19 +155,11 @@ const FILE_SORTS: &[(&str, &str)] = &[
     ("last_updated", "s.last_updated"),
 ];
 
-// ---------------------------------------------------------------------------
-// 响应模型
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, Default, Serialize, ToSchema)]
 pub struct SetStats {
-    /// 谱面总数 (含非活跃谱面)
     pub beatmap_count: i64,
-    /// 活跃谱面数
     pub active_beatmap_count: i64,
-    /// 文件数
     pub file_count: i64,
-    /// 文件总字节数
     pub total_size: i64,
 }
 
@@ -188,9 +167,7 @@ pub struct SetStats {
 pub struct CatalogPagination {
     pub page: u32,
     pub page_size: u32,
-    /// 过滤条件下的总行数
     pub total: i64,
-    /// 总页数; 总行数为 0 时为 0
     pub total_pages: i64,
 }
 
@@ -211,22 +188,15 @@ fn pagination_for(page: u32, page_size: u32, total: i64) -> CatalogPagination {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BeatmapsetSummary {
-    /// 内部谱面集 ID
     pub id: i64,
-    /// 官方谱面集 ID
     pub official_set_id: i64,
-    /// 生效标题 (覆盖值优先)
     pub title: String,
-    /// 生效艺术家
     pub artist: String,
-    /// 生效作者
     pub creator: String,
     pub status: String,
-    /// official | upload
     pub source: String,
     pub ready: bool,
     pub update_enabled: bool,
-    /// 是否已禁用 (disabled_at 非空)
     pub disabled: bool,
     pub disabled_at: Option<DateTime<Utc>>,
     pub generation: i64,
@@ -235,7 +205,6 @@ pub struct BeatmapsetSummary {
     pub next_check_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// 同一次列表查询内聚合出的数量与大小
     pub stats: SetStats,
 }
 
@@ -247,15 +216,10 @@ pub struct BeatmapsetPage {
 
 #[derive(Debug, sqlx::FromRow, Serialize, ToSchema)]
 pub struct BeatmapListView {
-    /// 内部谱面 ID
     pub id: i64,
-    /// 内部谱面集 ID
     pub set_id: i64,
-    /// 官方谱面集 ID
     pub official_set_id: i64,
-    /// 谱面集生效标题
     pub set_title: String,
-    /// 官方谱面 ID
     pub beatmap_id: i64,
     pub checksum: Option<String>,
     pub difficulty: String,
@@ -264,7 +228,6 @@ pub struct BeatmapListView {
     pub audio_path: Option<String>,
     pub background_path: Option<String>,
     pub video_path: Option<String>,
-    /// osu 文件的 blob 大小; blob 缺失时为空
     pub osu_size: Option<i64>,
 }
 
@@ -283,10 +246,8 @@ pub struct FileListView {
     pub path: String,
     pub blob_hash: String,
     pub size: i64,
-    /// osu | audio | background | video | storyboard | other
     pub role: String,
     pub referenced_video: bool,
-    /// blob 当前状态; blob 行缺失时为空
     pub blob_status: Option<String>,
 }
 
@@ -294,7 +255,6 @@ pub struct FileListView {
 pub struct FilePage {
     pub items: Vec<FileListView>,
     pub pagination: CatalogPagination,
-    /// 过滤条件下的文件总字节数 (整个过滤结果, 不是当前页)
     pub total_size: i64,
 }
 
@@ -315,7 +275,6 @@ pub struct BeatmapsetDetail {
     pub update_enabled: bool,
     pub disabled: bool,
     pub disabled_at: Option<DateTime<Utc>>,
-    /// 禁用时写入 metadata.disable_reason 的原因
     pub disable_reason: Option<String>,
     pub upstream_state: Option<String>,
     pub last_updated: Option<DateTime<Utc>>,
@@ -323,152 +282,83 @@ pub struct BeatmapsetDetail {
     pub next_check_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// 详情查询时只统计数量/大小, 不返回无限量谱面与文件数组
     pub stats: SetStats,
 }
 
-// ---------------------------------------------------------------------------
-// 查询参数
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Default, Deserialize, IntoParams)]
 pub struct BeatmapsetListQuery {
-    /// 页码, 从 1 开始, 默认 1
     pub page: Option<u32>,
-    /// 每页数量, 默认 50, 最大 200
     pub page_size: Option<u32>,
-    /// 关键词, 匹配生效标题/艺术家/作者/官方 ID
     pub keyword: Option<String>,
-    /// 官方谱面集 ID 精确匹配 (兼容 official_set_id)
     #[serde(alias = "official_set_id")]
     pub official_id: Option<i64>,
-    /// 来源: official | upload
     pub source: Option<String>,
-    /// 状态字符串精确匹配
     pub status: Option<String>,
-    /// 是否禁用; 不传则同时包含禁用与未禁用
     pub disabled: Option<bool>,
-    /// 是否已就绪; 不传则包含未就绪
     pub ready: Option<bool>,
-    /// 更新开关
     pub update_enabled: Option<bool>,
-    /// created_at >= RFC3339
     pub created_after: Option<DateTime<Utc>>,
-    /// created_at <= RFC3339
     pub created_before: Option<DateTime<Utc>>,
-    /// updated_at >= RFC3339
     pub updated_after: Option<DateTime<Utc>>,
-    /// updated_at <= RFC3339
     pub updated_before: Option<DateTime<Utc>>,
-    /// last_updated >= RFC3339
     pub last_updated_after: Option<DateTime<Utc>>,
-    /// last_updated <= RFC3339
     pub last_updated_before: Option<DateTime<Utc>>,
-    /// 排序字段, 默认 updated_at
     pub sort: Option<String>,
-    /// asc | desc, 默认 desc
     pub order: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
 pub struct BeatmapListQuery {
-    /// 页码, 从 1 开始, 默认 1
     pub page: Option<u32>,
-    /// 每页数量, 默认 50, 最大 200
     pub page_size: Option<u32>,
-    /// 关键词, 匹配难度名/checksum/谱面 ID 及所属谱面集标题等
     pub keyword: Option<String>,
-    /// 官方谱面集 ID 精确匹配
     #[serde(alias = "official_set_id")]
     pub official_id: Option<i64>,
-    /// 内部谱面集 ID
     pub set_id: Option<i64>,
-    /// 官方谱面 ID
     pub beatmap_id: Option<i64>,
-    /// 模式 0..=3
     pub mode: Option<i16>,
-    /// 是否活跃
     pub active: Option<bool>,
-    /// 所属谱面集来源: official | upload
     pub source: Option<String>,
-    /// 所属谱面集状态
     pub status: Option<String>,
-    /// 所属谱面集是否禁用
     pub disabled: Option<bool>,
-    /// 所属谱面集是否已就绪
     pub ready: Option<bool>,
-    /// 所属谱面集更新开关
     pub update_enabled: Option<bool>,
-    /// 所属谱面集 created_at >= RFC3339
     pub created_after: Option<DateTime<Utc>>,
-    /// 所属谱面集 created_at <= RFC3339
     pub created_before: Option<DateTime<Utc>>,
-    /// 所属谱面集 updated_at >= RFC3339
     pub updated_after: Option<DateTime<Utc>>,
-    /// 所属谱面集 updated_at <= RFC3339
     pub updated_before: Option<DateTime<Utc>>,
-    /// 所属谱面集 last_updated >= RFC3339
     pub last_updated_after: Option<DateTime<Utc>>,
-    /// 所属谱面集 last_updated <= RFC3339
     pub last_updated_before: Option<DateTime<Utc>>,
-    /// 排序字段, 默认 official_id
     pub sort: Option<String>,
-    /// asc | desc, 默认 asc
     pub order: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
 pub struct FileListQuery {
-    /// 页码, 从 1 开始, 默认 1
     pub page: Option<u32>,
-    /// 每页数量, 默认 50, 最大 200
     pub page_size: Option<u32>,
-    /// 关键词, 匹配路径/blob hash 及所属谱面集标题等
     pub keyword: Option<String>,
-    /// 官方谱面集 ID 精确匹配
     #[serde(alias = "official_set_id")]
     pub official_id: Option<i64>,
-    /// 内部谱面集 ID
     pub set_id: Option<i64>,
-    /// 文件角色: osu | audio | background | video | storyboard | other
     pub role: Option<String>,
-    /// 最小字节数
     pub min_size: Option<i64>,
-    /// 最大字节数
     pub max_size: Option<i64>,
-    /// 所属谱面集来源: official | upload
     pub source: Option<String>,
-    /// 所属谱面集状态
     pub status: Option<String>,
-    /// 所属谱面集是否禁用
     pub disabled: Option<bool>,
-    /// 所属谱面集是否已就绪
     pub ready: Option<bool>,
-    /// 所属谱面集更新开关
     pub update_enabled: Option<bool>,
-    /// 所属谱面集 created_at >= RFC3339
     pub created_after: Option<DateTime<Utc>>,
-    /// 所属谱面集 created_at <= RFC3339
     pub created_before: Option<DateTime<Utc>>,
-    /// 所属谱面集 updated_at >= RFC3339
     pub updated_after: Option<DateTime<Utc>>,
-    /// 所属谱面集 updated_at <= RFC3339
     pub updated_before: Option<DateTime<Utc>>,
-    /// 所属谱面集 last_updated >= RFC3339
     pub last_updated_after: Option<DateTime<Utc>>,
-    /// 所属谱面集 last_updated <= RFC3339
     pub last_updated_before: Option<DateTime<Utc>>,
-    /// 排序字段, 默认 path
     pub sort: Option<String>,
-    /// asc | desc, 默认 asc
     pub order: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// 过滤条件
-// ---------------------------------------------------------------------------
-
-/// 三个列表共用的谱面集维度过滤, SQL 中谱面集统一别名为 `s`.
 #[derive(Debug, Default)]
 struct SetScopeFilters {
     official_id: Option<i64>,
@@ -802,11 +692,6 @@ impl FileFilters {
     }
 }
 
-// ---------------------------------------------------------------------------
-// SQL 片段与行类型
-// ---------------------------------------------------------------------------
-
-/// 先按过滤与排序分页, 后续只对本页集合聚合, 避免整表 GROUP BY.
 const SET_PAGE_INNER_SELECT: &str = r#"
 WITH page_rows AS (
     SELECT s.*
@@ -997,11 +882,7 @@ struct BeatmapsetDetailRow {
     total_size: i64,
 }
 
-// ---------------------------------------------------------------------------
-// 路由
-// ---------------------------------------------------------------------------
-
-pub(super) fn router() -> OpenApiRouter<super::AppState> {
+pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_beatmapsets))
         .routes(routes!(get_beatmapset))
@@ -1011,11 +892,7 @@ pub(super) fn router() -> OpenApiRouter<super::AppState> {
         .routes(routes!(list_files))
 }
 
-// ---------------------------------------------------------------------------
-// 处理器
-// ---------------------------------------------------------------------------
-
-/// 分页查询本地谱面集, 默认包含禁用与未就绪项.
+/// 分页查询本地谱面集.
 #[utoipa::path(
     get,
     path = "/api/admin/beatmapsets",
@@ -1037,7 +914,7 @@ pub async fn list_beatmapsets(
     ))
 }
 
-/// 按官方 ID 查询本地谱面集管理详情; 只返回统计, 不返回谱面/文件数组.
+/// 查询本地谱面集管理详情.
 #[utoipa::path(
     get,
     path = "/api/admin/beatmapsets/{id}",
@@ -1097,8 +974,7 @@ pub async fn get_beatmapset(
     }))
 }
 
-/// 分页查询指定谱面集的谱面, 复用 /api/admin/beatmaps 的筛选与排序.
-/// 路径中的官方 ID 优先于查询串里的 official_id, 并忽略内部 set_id.
+/// 分页查询指定谱面集的谱面.
 #[utoipa::path(
     get,
     path = "/api/admin/beatmapsets/{id}/beatmaps",
@@ -1124,8 +1000,7 @@ pub async fn list_beatmapset_beatmaps(
     Ok(Json(beatmap_page(&state.jobs.mirror.db.pool, query).await?))
 }
 
-/// 分页查询指定谱面集的文件, 复用 /api/admin/files 的筛选与排序.
-/// 路径中的官方 ID 优先于查询串里的 official_id, 并忽略内部 set_id.
+/// 分页查询指定谱面集的文件.
 #[utoipa::path(
     get,
     path = "/api/admin/beatmapsets/{id}/files",
@@ -1171,7 +1046,7 @@ pub async fn list_beatmaps(
     Ok(Json(beatmap_page(&state.jobs.mirror.db.pool, query).await?))
 }
 
-/// 分页查询本地文件, 并返回过滤条件下的文件数与总字节数.
+/// 分页查询本地文件.
 #[utoipa::path(
     get,
     path = "/api/admin/files",
@@ -1190,10 +1065,6 @@ pub async fn list_files(
 ) -> Result<Json<FilePage>, WebError> {
     Ok(Json(file_page(&state.jobs.mirror.db.pool, query).await?))
 }
-
-// ---------------------------------------------------------------------------
-// 列表查询助手: 三个列表端点与两个谱面集别名端点共用
-// ---------------------------------------------------------------------------
 
 async fn beatmapset_page(
     pool: &PgPool,
@@ -1214,7 +1085,6 @@ async fn beatmapset_page(
     filters.push(&mut count);
     let total = count.build_query_scalar::<i64>().fetch_one(pool).await?;
 
-    // page_rows CTE 先完成过滤/排序/LIMIT/OFFSET, 外层只对本页 id 集合聚合.
     let mut rows = QueryBuilder::<Postgres>::new(SET_PAGE_INNER_SELECT);
     filters.push(&mut rows);
     rows.push(" ORDER BY ")

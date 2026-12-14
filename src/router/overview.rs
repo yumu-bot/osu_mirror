@@ -28,9 +28,6 @@ const MANAGED_CATEGORIES: [&str; 5] = ["staging", "download", "extract", "orphan
 const REFERENCE_KINDS: [&str; 3] = ["files", "beatmaps", "jobs"];
 const DEFAULT_REFERENCE_KIND: &str = "files";
 
-/// 注册本模块完整的 `/api/admin` 路径.
-///
-/// 鉴权由父路由统一挂载; 所有操作只读 OpenAPI 均声明 Bearer.
 pub(super) fn router() -> OpenApiRouter<super::AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_dashboard))
@@ -120,10 +117,6 @@ fn validate_blob_hash(hash: &str) -> Result<(), WebError> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dashboard
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OverviewPagination {
     pub limit: u32,
@@ -194,7 +187,6 @@ pub struct DownloadStats {
     pub bytes_succeeded: i64,
     pub next_available_at: Option<DateTime<Utc>>,
     pub ip_cooldown_until: Option<DateTime<Utc>>,
-    /// 账号额度聚合; 单个账号明细请使用分页的 `/api/admin/accounts`.
     pub accounts: AccountOverview,
 }
 
@@ -247,7 +239,6 @@ pub struct StorageStats {
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct ApiEventStats {
     pub total: i64,
-    /// 计入滑动窗口额度的请求数 (not_sent 不占额度).
     pub counted: i64,
     pub reserved: i64,
     pub sent: i64,
@@ -321,10 +312,6 @@ fn store_dashboard(dashboard: &Dashboard) {
     });
 }
 
-// ---------------------------------------------------------------------------
-// List / detail models
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct BlobInfo {
     pub hash: String,
@@ -335,11 +322,8 @@ pub struct BlobInfo {
     pub deleted_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
-    /// 当前 `beatmapset_files` 引用数.
     pub file_refs: i64,
-    /// 当前 active `beatmaps` 引用数.
     pub beatmap_refs: i64,
-    /// 未过期的任务级临时引用数.
     pub job_refs: i64,
 }
 
@@ -351,9 +335,7 @@ pub struct BlobPage {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct BlobReferenceItem {
-    /// 引用种类: files / beatmaps / jobs.
     pub kind: String,
-    /// 文件 id, 谱面 id 或任务 id, 同时作为数字游标.
     pub id: i64,
     pub set_id: Option<i64>,
     pub official_set_id: Option<i64>,
@@ -363,19 +345,16 @@ pub struct BlobReferenceItem {
     pub beatmap_id: Option<i64>,
     pub difficulty: Option<String>,
     pub active: Option<bool>,
-    /// job_blob_refs.kind: import / pack / read.
     pub ref_kind: Option<String>,
     pub job_kind: Option<String>,
     pub job_state: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
-    /// 任务引用未过期时才阻止 GC.
     pub blocking: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct BlobReferencePage {
     pub hash: String,
-    /// 本次筛选的引用种类: files / beatmaps / jobs.
     pub kind: String,
     pub items: Vec<BlobReferenceItem>,
     pub pagination: OverviewPagination,
@@ -434,7 +413,6 @@ pub struct ManagedCleanupPreview {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CleanupPreview {
-    /// 该接口只读, 不改变任何档案状态.
     pub dry_run: bool,
     pub generated_at: DateTime<Utc>,
     pub grace_seconds: u64,
@@ -446,45 +424,27 @@ pub struct CleanupPreview {
     pub managed_files: ManagedCleanupPreview,
 }
 
-// ---------------------------------------------------------------------------
-// Query parameters
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct BlobListQuery {
-    /// 上一页最后一项的 hash, 结果按 hash 倒序.
     pub cursor: Option<String>,
-    /// 每页数量, 默认 50, 最大 200.
     pub limit: Option<u32>,
-    /// 可选状态: pending / present / deleting / deleted / error.
     pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct BlobReferenceQuery {
-    /// 引用种类: files / beatmaps / jobs, 默认 files.
     pub kind: Option<String>,
-    /// 上一页最后一项: files/beatmaps 为 id, jobs 为 job_id:ref_kind.
     pub cursor: Option<String>,
-    /// 每页数量, 默认 50, 最大 200.
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct ManagedFileListQuery {
-    /// 上一页最后一项的 id, 结果按 id 倒序.
     pub cursor: Option<String>,
-    /// 每页数量, 默认 50, 最大 200.
     pub limit: Option<u32>,
-    /// 可选状态: planned / present / deleting / deleted / error.
     pub status: Option<String>,
-    /// 可选分类: staging / download / extract / orphan / other.
     pub category: Option<String>,
 }
-
-// ---------------------------------------------------------------------------
-// Aggregate loaders
-// ---------------------------------------------------------------------------
 
 async fn load_beatmapset_overview(state: &AppState) -> Result<BeatmapsetOverview, WebError> {
     let row = sqlx::query_as::<_, BeatmapsetOverview>(
@@ -834,10 +794,6 @@ async fn load_api_stats(state: &AppState) -> Result<ApiStats, WebError> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Detail loaders
-// ---------------------------------------------------------------------------
-
 async fn load_blob_info(state: &AppState, hash: &str) -> Result<Option<BlobInfo>, WebError> {
     let row = sqlx::query_as::<_, BlobInfo>(
         r#"
@@ -1094,14 +1050,7 @@ async fn load_managed_file(
     Ok(Some(ManagedFileDetail { file, owner_job }))
 }
 
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
 /// 获取管理后台总览.
-///
-/// 谱面、任务、账号、下载和存储五个组件在进程内短缓存 5 秒;
-/// 需要实时数据时使用对应的 `/api/admin/stats/*` 接口.
 #[utoipa::path(
     get,
     path = "/api/admin/dashboard",
@@ -1159,9 +1108,7 @@ pub async fn get_storage_stats(
     Ok(Json(load_storage_stats(&state).await?))
 }
 
-/// 获取最近 24 小时下载事件汇总、容量与账号额度聚合; 不返回账号列表.
-///
-/// 单个账号明细请使用分页的 `/api/admin/accounts` 与 `/api/admin/download-events`.
+/// 获取最近 24 小时下载统计与账号额度聚合.
 #[utoipa::path(
     get,
     path = "/api/admin/stats/downloads",
@@ -1284,7 +1231,7 @@ pub async fn list_blobs(
     }))
 }
 
-/// 获取单个 blob 的档案与当前引用计数; 详情不加载引用明细, 明细走分页接口.
+/// 获取单个 blob 详情与引用计数.
 #[utoipa::path(
     get,
     path = "/api/admin/blobs/{hash}",
@@ -1310,8 +1257,6 @@ pub async fn get_blob(
 }
 
 /// 按种类分页列出 blob 引用.
-///
-/// kind=files/beatmaps/jobs (默认 files); 文件引用与 active 谱面引用、未过期任务引用会阻止 GC.
 #[utoipa::path(
     get,
     path = "/api/admin/blobs/{hash}/references",
@@ -1425,9 +1370,6 @@ pub async fn get_managed_file(
 }
 
 /// 只读估算下一次清理可回收的 blob 与过期托管文件.
-///
-/// 使用与 GC 相同的引用安全检查, 但只执行 SELECT: 不刷新无引用标记,
-/// 不领取候选, 不改变任何状态. 实际删除时仍会在行锁内重新核验.
 #[utoipa::path(
     get,
     path = "/api/admin/cleanup/preview",
