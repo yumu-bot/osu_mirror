@@ -436,14 +436,14 @@ pub async fn download_audio(
     .await
 }
 
-/// 下载指定谱面所属谱面集中的任意文件 (大小写不敏感).
+/// 下载指定谱面所属谱面集中的任意文件.
 #[utoipa::path(
     get,
     path = "/api/beatmaps/{id}/file/{*name}",
     tag = "public",
     params(
         ("id" = u32, Path, description = "beatmap id"),
-        ("name" = String, Path, description = "谱面集内的相对文件路径 (大小写不敏感)"),
+        ("*name" = String, Path, description = "谱面集内的相对文件路径 (大小写不敏感)"),
     ),
     responses(
         (status = 200, description = "目标文件; HEAD 返回相同头部且无正文"),

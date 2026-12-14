@@ -21,11 +21,12 @@ use std::{
 use axum::{
     Json,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
+use rust_embed::Embed;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::Instrument;
@@ -46,6 +47,50 @@ const PUBLIC_RATE_LIMIT: u32 = 600;
 const PUBLIC_RATE_WINDOW: Duration = Duration::from_secs(10);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 const REQUEST_ID_HEADER: &str = "x-request-id";
+
+#[derive(Embed)]
+#[folder = "dist/"]
+struct FrontendAssets;
+
+async fn serve_frontend(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    if path == "api" || path.starts_with("api/") {
+        return (StatusCode::NOT_FOUND, Json(ErrorBody::new("not_found"))).into_response();
+    }
+
+    if !path.is_empty()
+        && let Some(content) = FrontendAssets::get(path)
+    {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        let cache = if path.starts_with("_app/immutable/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=300"
+        };
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_owned()),
+                (header::CACHE_CONTROL, cache.to_owned()),
+            ],
+            content.data,
+        )
+            .into_response();
+    }
+
+    match FrontendAssets::get("index.html") {
+        Some(content) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            content.data,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "frontend not built").into_response(),
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -333,6 +378,7 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
             &config.web.docs_path,
             get(move || std::future::ready(Html(docs_html.clone()))),
         )
+        .fallback(serve_frontend)
         .with_state(state)
         .layer(DefaultBodyLimit::max(
             config.web.body_limit.min(JSON_BODY_LIMIT as u64) as usize,

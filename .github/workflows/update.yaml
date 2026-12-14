@@ -20,7 +20,7 @@ jobs:
       - name: Build project
         run: |
           cd ~/code/osu_mirror
-          cargo b -r
+          just build
 
   update:
     runs-on: self-hosted
