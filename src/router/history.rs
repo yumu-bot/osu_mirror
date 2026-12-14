@@ -353,6 +353,7 @@ pub struct CleanupHistoryPage {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AdminEventQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,
@@ -369,6 +370,7 @@ pub struct AdminEventQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct JobHistoryQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,
@@ -384,6 +386,7 @@ pub struct JobHistoryQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct JobFileQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,
@@ -392,6 +395,7 @@ pub struct JobFileQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct CleanupHistoryQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,

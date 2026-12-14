@@ -373,38 +373,87 @@ impl Db {
     /// 手动禁用: 墓碑 + 失效布局 + 摘除引用 + 取消任务. 幂等.
     /// 锁序: jobs -> blobs -> beatmaps/文件行 -> beatmapsets.
     pub async fn disable_set(&self, set_id: i64, reason: &str) -> Result<i64, DbError> {
+        self.remove_set(set_id, Some(reason)).await
+    }
+
+    pub async fn purge_set(&self, set_id: i64) -> Result<(), DbError> {
+        self.remove_set(set_id, None).await?;
+        Ok(())
+    }
+
+    async fn remove_set(&self, set_id: i64, disable_reason: Option<&str>) -> Result<i64, DbError> {
         let mut tx = self.pool.begin().await?;
         let current = sqlx::query_as::<_, BeatmapsetRow>("SELECT * FROM beatmapsets WHERE id = $1")
             .bind(set_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(DbError::SetNotFound(set_id))?;
-        if current.disabled_at.is_some() {
-            tx.commit().await?;
-            return Ok(current.generation);
-        }
+        if disable_reason.is_some() {
+            if current.disabled_at.is_some() {
+                tx.commit().await?;
+                return Ok(current.generation);
+            }
 
-        sqlx::query(
-            "UPDATE jobs SET state = 'cancelled', finished_at = now()
-             WHERE beatmapset_id = $1 AND state = 'queued'",
-        )
-        .bind(set_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE jobs SET cancel_requested = true
-             WHERE beatmapset_id = $1 AND state = 'running'",
-        )
-        .bind(set_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE api_queries SET state = 'cancelled', finished_at = now()
-             WHERE set_id = $1 AND state = 'queued'",
-        )
-        .bind(set_id)
-        .execute(&mut *tx)
-        .await?;
+            sqlx::query(
+                "UPDATE jobs SET state = 'cancelled', finished_at = now()
+                 WHERE beatmapset_id = $1 AND state = 'queued'",
+            )
+            .bind(set_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE jobs SET cancel_requested = true
+                 WHERE beatmapset_id = $1 AND state = 'running'",
+            )
+            .bind(set_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE api_queries SET state = 'cancelled', finished_at = now()
+                 WHERE set_id = $1 AND state = 'queued'",
+            )
+            .bind(set_id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            let jobs = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM jobs WHERE beatmapset_id = $1 ORDER BY id FOR UPDATE",
+            )
+            .bind(set_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let queries = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM api_queries WHERE set_id = $1 OR job_id = ANY($2) FOR UPDATE",
+            )
+            .bind(set_id)
+            .bind(&jobs)
+            .fetch_all(&mut *tx)
+            .await?;
+            // 保留限流计数和临时文件清理凭据.
+            sqlx::query("UPDATE api_request_events SET query_id = NULL WHERE query_id = ANY($1)")
+                .bind(&queries)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM api_queries WHERE id = ANY($1)")
+                .bind(&queries)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
+                 WHERE owner_job_id = ANY($1)",
+            )
+            .bind(&jobs)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM job_blob_refs WHERE job_id = ANY($1)")
+                .bind(&jobs)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+                .bind(&jobs)
+                .execute(&mut *tx)
+                .await?;
+        }
 
         let old_hashes: Vec<String> = sqlx::query_as::<_, (String,)>(
             "SELECT blob_hash FROM beatmapset_files WHERE set_id = $1",
@@ -439,6 +488,15 @@ impl Db {
         .bind(&old_hashes)
         .execute(&mut *tx)
         .await?;
+
+        let Some(reason) = disable_reason else {
+            sqlx::query("DELETE FROM beatmapsets WHERE id = $1")
+                .bind(set_id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(current.generation);
+        };
 
         let updated = sqlx::query_as::<_, (i64,)>(
             "UPDATE beatmapsets

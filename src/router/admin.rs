@@ -147,12 +147,12 @@ pub async fn patch_beatmapset(
     Ok(Json(BeatmapsetInfo::from_rows(&patched, &beatmaps)))
 }
 
-/// 禁用指定谱面集.
+/// 禁用或永久删除指定谱面集.
 #[utoipa::path(
     delete,
     path = "/api/admin/beatmapsets/{id}",
     tag = "admin",
-    params(("id" = u32, Path, description = "beatmapset id")),
+    params(DeleteSetQuery, ("id" = u32, Path, description = "beatmapset id")),
     responses(
         (status = 204),
         (status = 404, body = ErrorBody),
@@ -163,13 +163,20 @@ pub async fn patch_beatmapset(
 pub async fn delete_beatmapset(
     State(state): State<AppState>,
     Path(id): Path<u32>,
+    Query(query): Query<DeleteSetQuery>,
 ) -> Result<StatusCode, WebError> {
     let db = &state.jobs.mirror.db;
     let Some(row) = db.get_set_by_official(id as i64).await? else {
         return Err(WebError::not_found(MissingReason::Missing));
     };
-    db.disable_set(row.id, "admin delete").await?;
-    audit(&state, "delete_set", "beatmapset", Some(row.id)).await;
+    let action = if query.hard == Some(true) {
+        db.purge_set(row.id).await?;
+        "purge_set"
+    } else {
+        db.disable_set(row.id, "admin delete").await?;
+        "delete_set"
+    };
+    audit(&state, action, "beatmapset", Some(row.id)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

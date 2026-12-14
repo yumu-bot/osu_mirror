@@ -44,12 +44,21 @@ impl ErrorBody {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct VideoQuery {
     /// false 时省略视频, 默认 true
     pub video: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DeleteSetQuery {
+    /// true 时永久删除谱面集及关联任务, 默认仅禁用.
+    pub hard: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct UploadQuery {
     pub set_id: u32,
 }

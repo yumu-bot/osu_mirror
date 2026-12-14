@@ -174,6 +174,7 @@ pub struct UsagePagination {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AccountListQuery {
     pub page: Option<u32>,
     pub page_size: Option<u32>,
@@ -256,6 +257,7 @@ pub struct AccountPage {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct DownloadEventListQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,
@@ -292,6 +294,7 @@ pub struct DownloadEventPage {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ApiQueryListQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,
@@ -336,6 +339,7 @@ pub struct ApiQueryPage {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ApiRequestEventListQuery {
     pub cursor: Option<i64>,
     pub limit: Option<u32>,
@@ -367,6 +371,7 @@ pub struct ApiRequestEventPage {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct CooldownListQuery {
     pub scope: Option<String>,
     pub active: Option<bool>,

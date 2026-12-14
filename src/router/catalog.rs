@@ -286,6 +286,7 @@ pub struct BeatmapsetDetail {
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BeatmapsetListQuery {
     pub page: Option<u32>,
     pub page_size: Option<u32>,
@@ -308,6 +309,7 @@ pub struct BeatmapsetListQuery {
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BeatmapListQuery {
     pub page: Option<u32>,
     pub page_size: Option<u32>,
@@ -334,6 +336,7 @@ pub struct BeatmapListQuery {
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct FileListQuery {
     pub page: Option<u32>,
     pub page_size: Option<u32>,

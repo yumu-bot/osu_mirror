@@ -425,6 +425,7 @@ pub struct CleanupPreview {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BlobListQuery {
     pub cursor: Option<String>,
     pub limit: Option<u32>,
@@ -432,6 +433,7 @@ pub struct BlobListQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BlobReferenceQuery {
     pub kind: Option<String>,
     pub cursor: Option<String>,
@@ -439,6 +441,7 @@ pub struct BlobReferenceQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ManagedFileListQuery {
     pub cursor: Option<String>,
     pub limit: Option<u32>,
