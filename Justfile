@@ -11,7 +11,7 @@ release-frontend:
 release-backend: release-frontend
     cargo b -r
 
-build: release-frontend
+build: release-backend
 
 lint:
     cargo clippy
