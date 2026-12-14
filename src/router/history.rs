@@ -853,7 +853,7 @@ fn into_page<T>(
         rows.truncate(limit as usize);
     }
     let next_cursor = if has_more {
-        rows.last().map(|row| id(row))
+        rows.last().map(id)
     } else {
         None
     };

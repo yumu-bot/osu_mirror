@@ -25,8 +25,9 @@ impl Default for DownloaderConfig {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DownloadOptions {
+    pub max_bytes: Option<u64>,
     pub requests: Option<usize>,
     pub skip_range_probe: bool,
     /// None inherits the downloader configuration.
@@ -68,6 +69,30 @@ impl DownloadProgress {
 
     pub(crate) fn add(&self, bytes: u64) {
         self.downloaded.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn reserve(
+        &self,
+        bytes: u64,
+        limit: Option<u64>,
+    ) -> Result<(), super::DownloadError> {
+        let mut current = self.downloaded();
+        loop {
+            let actual = current.saturating_add(bytes);
+            if let Some(limit) = limit
+                && actual > limit {
+                    return Err(super::DownloadError::SizeLimitExceeded { limit, actual });
+                }
+            match self.downloaded.compare_exchange_weak(
+                current,
+                actual,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(value) => current = value,
+            }
+        }
     }
 
     pub(crate) fn subtract(&self, bytes: u64) {
@@ -113,12 +138,6 @@ impl DownloadRequest {
             progress: Arc::default(),
             resume: None,
         }
-    }
-
-    pub fn from_resume(state: ResumeState) -> Self {
-        let mut request = Self::new(state.url.clone(), state.destination.clone());
-        request.resume = Some(state);
-        request
     }
 }
 
@@ -207,5 +226,34 @@ impl Drop for ResumeState {
     fn drop(&mut self) {
         // RAII cleanup cannot await, so removal is synchronous and best effort.
         let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+#[derive(Debug)]
+pub struct ResumeToken {
+    pub source_id: String,
+    pub state: ResumeState,
+}
+
+#[derive(Debug)]
+pub struct BeatmapDownloadRequest {
+    pub beatmapset_id: u64,
+    pub no_video: bool,
+    pub destination: PathBuf,
+    pub options: DownloadOptions,
+    pub progress: Arc<DownloadProgress>,
+    pub resume: Option<ResumeToken>,
+}
+
+impl BeatmapDownloadRequest {
+    pub fn new(beatmapset_id: u64, destination: impl Into<PathBuf>) -> Self {
+        Self {
+            beatmapset_id,
+            no_video: false,
+            destination: destination.into(),
+            options: DownloadOptions::default(),
+            progress: Arc::default(),
+            resume: None,
+        }
     }
 }

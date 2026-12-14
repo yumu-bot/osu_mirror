@@ -2,6 +2,7 @@ mod actions;
 mod api;
 pub mod error;
 pub mod model;
+mod official_accounts;
 mod worker;
 
 use std::sync::Arc;

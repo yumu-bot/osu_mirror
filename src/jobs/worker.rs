@@ -1,14 +1,20 @@
 use std::{sync::Arc, time::Duration as StdDuration};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{Duration, Utc};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-use super::{Jobs, error::JobsError, model::JobPayload};
+use super::{
+    Jobs,
+    error::JobsError,
+    model::JobPayload,
+    official_accounts::{OfficialAccountBridge, download_failure_category},
+};
 use crate::{
     db::*,
     http_client::{
-        DownloadError, DownloadFailure, DownloadRequest, Downloader, DownloaderConfig, OsuCookie,
+        BeatmapDownloadRequest, DownloadError, DownloadManager, DownloaderConfig, OfficialSource,
+        SourcePolicy,
     },
     mirror::{error::MirrorError, model::UpstreamSnapshot, upstream},
 };
@@ -546,56 +552,7 @@ impl Jobs {
             _ = stop.cancelled() => return Err(JobsError::Cancelled),
             permit = self.download_slots.acquire() => permit.map_err(|_| JobsError::Cancelled)?,
         };
-        let Some(account) = self
-            .mirror
-            .db
-            .acquire_download_slot(
-                set.id,
-                job.token,
-                Duration::hours(24),
-                Duration::seconds(self.config.downloader.timeout_seconds as i64 + 60),
-            )
-            .await?
-        else {
-            return Err(JobsError::Deferred);
-        };
-        let account_label = masked_account(account.account_id);
-        let cookie = match OsuCookie::from_stored(account.session.expose()) {
-            Ok(cookie) if cookie.has_session() => Arc::new(cookie),
-            _ => {
-                self.mirror
-                    .db
-                    .finish_download_event(account.event_id, DownloadState::NotSent, None)
-                    .await?;
-                self.invalidate_session(&account, &account_label, "session_unusable")
-                    .await?;
-                return Err(JobsError::Deferred);
-            }
-        };
-        let downloader = match Downloader::with_cookie_store(
-            DownloaderConfig {
-                max_concurrent_files: 1,
-                requests_per_file: self.config.downloader.requests_per_file,
-                wait_timeout: None,
-                download_timeout: Some(StdDuration::from_secs(
-                    self.config.downloader.timeout_seconds,
-                )),
-            },
-            cookie.clone(),
-        ) {
-            Ok(downloader) => downloader,
-            Err(_) => {
-                let _ = self
-                    .mirror
-                    .db
-                    .finish_download_event(account.event_id, DownloadState::NotSent, None)
-                    .await;
-                return Err(JobsError::Invalid(
-                    "downloader initialization failed".into(),
-                ));
-            }
-        };
-        let (record, path) = match self
+        let (record, path) = self
             .mirror
             .storage
             .plan_file(
@@ -605,106 +562,39 @@ impl Jobs {
                 ManagedCategory::Download,
                 Duration::seconds(self.config.cleanup.staging_seconds as i64),
             )
-            .await
-        {
-            Ok(planned) => planned,
-            Err(err) => {
-                let _ = self
-                    .mirror
-                    .db
-                    .finish_download_event(account.event_id, DownloadState::NotSent, None)
-                    .await;
-                return Err(err.into());
-            }
-        };
-        let mut request = DownloadRequest::new(
-            format!(
-                "https://osu.ppy.sh/beatmapsets/{}/download",
-                set.official_set_id
-            ),
-            path.clone(),
-        );
-        request.headers.insert(
-            reqwest::header::REFERER,
-            format!("https://osu.ppy.sh/beatmapsets/{}", set.official_set_id)
-                .parse()
-                .map_err(|_| JobsError::Invalid("invalid download referer".into()))?,
-        );
-        request.headers.insert(
-            reqwest::header::CONTENT_TYPE,
-            reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
-        );
-        request.options.skip_range_probe = true;
+            .await?;
+        let accounts = Arc::new(OfficialAccountBridge::new(
+            self.mirror.db.clone(),
+            self.config,
+            set.id,
+            set.official_set_id,
+            job.token,
+        ));
+        let official = Arc::new(OfficialSource::new(
+            accounts,
+            DownloaderConfig {
+                max_concurrent_files: 1,
+                requests_per_file: self.config.downloader.requests_per_file,
+                wait_timeout: None,
+                download_timeout: Some(StdDuration::from_secs(
+                    self.config.downloader.timeout_seconds,
+                )),
+            },
+        ));
+        let manager = DownloadManager::builder()
+            .with_official(official, SourcePolicy::default())
+            .build()
+            .map_err(|_| JobsError::Invalid("downloader initialization failed".into()))?;
+        let mut request = BeatmapDownloadRequest::new(set.official_set_id as u64, path.clone());
+        request.options.max_bytes = Some(self.config.storage.max_package_bytes);
         request.options.cancellation = stop.child_token();
-        let cancellation = request.options.cancellation.clone();
-        let progress = request.progress.clone();
-        tracing::info!(
-            account = %account_label,
-            set_id = set.id,
-            official_set_id = set.official_set_id,
-            "official package download started"
-        );
-        let transfer = downloader.download(request);
-        tokio::pin!(transfer);
-        let mut interval = tokio::time::interval(StdDuration::from_millis(100));
-        let mut oversized = false;
-        let result = loop {
-            tokio::select! {
-                result = &mut transfer => break result,
-                _ = interval.tick() => {
-                    if progress.total().is_some_and(|size| size > self.config.storage.max_package_bytes) || progress.downloaded() > self.config.storage.max_package_bytes {
-                        oversized = true; cancellation.cancel();
-                    }
-                }
-            }
-        };
-        match result {
-            Ok(result) if !oversized && result.bytes <= self.config.storage.max_package_bytes => {
-                if result
-                    .response
-                    .headers
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"))
-                {
-                    self.mirror
-                        .db
-                        .finish_download_event(
-                            account.event_id,
-                            DownloadState::Failed,
-                            Some(result.bytes as i64),
-                        )
-                        .await?;
-                    self.mirror
-                        .db
-                        .mark_managed_error(record, "download returned login page")
-                        .await?;
-                    self.invalidate_session(&account, &account_label, "login_page")
-                        .await?;
-                    return Err(JobsError::Invalid("download returned login page".into()));
-                }
-                self.refresh_session(&account, &cookie, &account_label)
-                    .await;
-                self.mirror
-                    .db
-                    .finish_download_event(
-                        account.event_id,
-                        DownloadState::Succeeded,
-                        Some(result.bytes as i64),
-                    )
-                    .await?;
+        match manager.download(request).await {
+            Ok(result) => {
                 self.mirror
                     .db
                     .mark_managed_present(record, result.bytes as i64)
                     .await?;
-                if account.is_probe {
-                    self.mirror
-                        .db
-                        .complete_download_probe(account.event_id)
-                        .await?;
-                }
                 tracing::info!(
-                    account = %account_label,
                     set_id = set.id,
                     bytes = result.bytes,
                     elapsed_ms = started.elapsed().as_millis() as u64,
@@ -712,161 +602,34 @@ impl Jobs {
                 );
                 Ok(path)
             }
-            Err(failure) if !oversized => {
-                self.mirror
-                    .db
-                    .finish_download_event(account.event_id, DownloadState::Failed, None)
-                    .await?;
-                self.mirror
-                    .db
-                    .mark_managed_error(record, "official package download failed")
-                    .await?;
-                self.handle_download_failure(&account, &account_label, &failure)
-                    .await?;
-                if matches!(&failure.reason, DownloadError::Cancelled) {
-                    return Err(JobsError::Cancelled);
+            Err(failure) => {
+                let message = match &failure.reason {
+                    DownloadError::SizeLimitExceeded { .. } => "package size exceeds limit",
+                    DownloadError::InvalidResponse(msg) if msg.contains("login page") => {
+                        "download returned login page"
+                    }
+                    _ => "official package download failed",
+                };
+                self.mirror.db.mark_managed_error(record, message).await?;
+                match &failure.reason {
+                    DownloadError::SourceOverloaded => Err(JobsError::Deferred),
+                    DownloadError::Cancelled => Err(JobsError::Cancelled),
+                    DownloadError::SizeLimitExceeded { .. } => {
+                        tracing::warn!(
+                            set_id = set.id,
+                            failure = "package_too_large",
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "official package rejected by size limit"
+                        );
+                        Err(JobsError::Invalid("package size exceeds limit".into()))
+                    }
+                    DownloadError::InvalidResponse(msg) if msg.contains("login page") => {
+                        Err(JobsError::Invalid("download returned login page".into()))
+                    }
+                    _ => Err(failure.into()),
                 }
-                Err(failure.into())
-            }
-            _ => {
-                self.mirror
-                    .db
-                    .finish_download_event(account.event_id, DownloadState::Failed, None)
-                    .await?;
-                self.mirror
-                    .db
-                    .mark_managed_error(record, "package size exceeds limit")
-                    .await?;
-                tracing::warn!(
-                    account = %account_label,
-                    set_id = set.id,
-                    failure = "package_too_large",
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "official package rejected by size limit"
-                );
-                Err(JobsError::Invalid("package size exceeds limit".into()))
             }
         }
-    }
-
-    /// 失效凭据先用下载开始时的 session 序号 CAS 停用; 序号已变说明管理员已替换, 不再停用.
-    async fn invalidate_session(
-        &self,
-        account: &AccountSlot,
-        account_label: &str,
-        failure: &'static str,
-    ) -> Result<(), JobsError> {
-        let disabled = self
-            .mirror
-            .db
-            .invalidate_account_session(account.account_id, account.session_rev)
-            .await?;
-        if disabled {
-            tracing::warn!(
-                account = %account_label,
-                failure,
-                "download account session invalidated"
-            );
-        } else {
-            tracing::debug!(
-                account = %account_label,
-                failure,
-                "download account session already replaced"
-            );
-        }
-        Ok(())
-    }
-
-    /// 成功下载后才回写响应 Cookie, 避免失效停用后又被旧 CAS 覆盖.
-    async fn refresh_session(
-        &self,
-        account: &AccountSlot,
-        cookie: &OsuCookie,
-        account_label: &str,
-    ) {
-        let session = match cookie.to_bytea() {
-            Ok(session) => session,
-            Err(_) => {
-                tracing::warn!(
-                    account = %account_label,
-                    failure = "session_serialize",
-                    "download session refresh skipped"
-                );
-                return;
-            }
-        };
-        match self
-            .mirror
-            .db
-            .refresh_session_from_response(account.account_id, account.session_rev, &session)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => tracing::debug!(
-                account = %account_label,
-                "download session refresh superseded by administrator update"
-            ),
-            Err(error) => tracing::warn!(
-                account = %account_label,
-                failure = db_failure_category(&error),
-                "download session refresh failed"
-            ),
-        }
-    }
-
-    async fn handle_download_failure(
-        &self,
-        account: &AccountSlot,
-        account_label: &str,
-        failure: &DownloadFailure,
-    ) -> Result<(), JobsError> {
-        let status = failure
-            .response
-            .as_ref()
-            .map(|response| response.status.as_u16());
-        if matches!(status, Some(401 | 403)) {
-            self.invalidate_session(account, account_label, "download_auth")
-                .await?;
-        }
-        if matches!(status, Some(429 | 503)) {
-            let now = Utc::now();
-            let configured =
-                now + Duration::seconds(self.config.downloader.account_cooldown_seconds as i64);
-            let retry_after = failure
-                .response
-                .as_ref()
-                .and_then(|response| response.headers.get(reqwest::header::RETRY_AFTER))
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_retry_after);
-            let until = retry_after.map_or(configured, |time| time.max(configured));
-            self.mirror
-                .db
-                .set_account_cooldown(account.account_id, Some(until), "upstream download limited")
-                .await?;
-            self.mirror
-                .db
-                .note_download_limit(
-                    account.event_id,
-                    Duration::minutes(5),
-                    StdDuration::from_secs(self.config.downloader.shared_cooldown_seconds),
-                    retry_after,
-                )
-                .await?;
-            tracing::warn!(
-                account = %account_label,
-                status = status.unwrap_or_default(),
-                cooldown_until = %until,
-                failure = "download_limited",
-                "download limited by upstream; account cooled down"
-            );
-        }
-        tracing::warn!(
-            account = %account_label,
-            status = ?status,
-            failure = download_failure_category(failure),
-            "official download attempt failed"
-        );
-        Ok(())
     }
 }
 
@@ -923,51 +686,4 @@ fn db_failure_category(error: &DbError) -> &'static str {
         DbError::AccountNotFound(_) => "account_not_found",
         _ => "database",
     }
-}
-
-fn download_failure_category(failure: &DownloadFailure) -> &'static str {
-    if let Some(status) = failure
-        .response
-        .as_ref()
-        .map(|response| response.status.as_u16())
-    {
-        return match status {
-            401 | 403 => "download_auth",
-            404 => "download_not_found",
-            429 | 503 => "download_limited",
-            _ => "download_http_status",
-        };
-    }
-    match &failure.reason {
-        DownloadError::Cancelled => "download_cancelled",
-        DownloadError::WaitTimeout | DownloadError::DownloadTimeout => "download_timeout",
-        DownloadError::Http(_) => "download_http",
-        DownloadError::Io(_) => "download_io",
-        DownloadError::InvalidConfig(_) => "download_configuration",
-        DownloadError::DestinationExists(_)
-        | DownloadError::ResumeMismatch
-        | DownloadError::ResumeUnsupported
-        | DownloadError::ResourceChanged
-        | DownloadError::InvalidResponse(_) => "download_invalid_response",
-    }
-}
-
-fn parse_retry_after(value: &str) -> Option<DateTime<Utc>> {
-    let now = Utc::now();
-    value
-        .parse::<i64>()
-        .ok()
-        .filter(|seconds| *seconds >= 0)
-        .and_then(Duration::try_seconds)
-        .and_then(|duration| now.checked_add_signed(duration))
-        .or_else(|| {
-            DateTime::parse_from_rfc2822(value)
-                .ok()
-                .map(|time| time.with_timezone(&Utc))
-        })
-}
-
-/// 日志账号标识仅保留末两位, 不输出完整账号 id 或 session.
-fn masked_account(account_id: i64) -> String {
-    format!("account:**{}", account_id.rem_euclid(100))
 }

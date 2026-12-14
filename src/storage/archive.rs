@@ -215,9 +215,7 @@ impl Archive {
         &self,
         offset: u64,
         length: usize,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<Vec<u8>, StorageError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<u8>, StorageError>> + Send + '_>> {
         Box::pin(async move {
             if length > 1024 * 1024 {
                 return Err(StorageError::Limit("range read chunk"));

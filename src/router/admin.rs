@@ -104,7 +104,12 @@ async fn audit_with(
     }
 }
 
-pub(super) async fn audit(state: &AppState, action: &str, object_type: &str, object_id: Option<i64>) {
+pub(super) async fn audit(
+    state: &AppState,
+    action: &str,
+    object_type: &str,
+    object_id: Option<i64>,
+) {
     audit_with(state, action, object_type, object_id, "ok", None).await;
 }
 

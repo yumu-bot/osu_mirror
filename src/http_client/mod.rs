@@ -1,12 +1,27 @@
+pub mod balancer;
 mod cookie;
-mod downloader;
-pub mod error;
-pub mod model;
+mod error;
+mod manager;
+mod model;
+pub mod rate_limit;
+pub mod sources;
+pub mod store;
+mod transport;
 
+pub use balancer::{BalanceStrategy, MirrorBalancer, SourcePolicy};
 pub use cookie::OsuCookie;
-pub use downloader::Downloader;
 pub use error::{DownloadError, DownloadFailure};
+pub use manager::{DownloadManager, DownloadManagerBuilder};
 pub use model::{
-    DownloadOptions, DownloadProgress, DownloadRequest, DownloadResult, DownloaderConfig, FilePart,
-    HttpResponseInfo, ResumeState,
+    BeatmapDownloadRequest, DownloadOptions, DownloadProgress, DownloadResult, DownloaderConfig,
+    HttpResponseInfo, ResumeState, ResumeToken,
 };
+pub use rate_limit::{RateLimitConfig, SourceLimiter};
+pub use sources::{
+    DownloadSource, OfficialSource, SimpleMirrorSource, SourceCapabilities, SourceContext,
+};
+pub use store::{
+    BoxFuture, NoopStateStore, OfficialAccount, OfficialAccountStore, OfficialDownloadState,
+    SourceStateStore, SourceStoreError,
+};
+pub(crate) use transport::HttpTransport;

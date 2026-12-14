@@ -418,12 +418,12 @@ impl SetScopeFilters {
             query.disabled,
             query.ready,
             query.update_enabled,
-            query.created_after.clone(),
-            query.created_before.clone(),
-            query.updated_after.clone(),
-            query.updated_before.clone(),
-            query.last_updated_after.clone(),
-            query.last_updated_before.clone(),
+            query.created_after,
+            query.created_before,
+            query.updated_after,
+            query.updated_before,
+            query.last_updated_after,
+            query.last_updated_before,
         )
     }
 
@@ -435,12 +435,12 @@ impl SetScopeFilters {
             query.disabled,
             query.ready,
             query.update_enabled,
-            query.created_after.clone(),
-            query.created_before.clone(),
-            query.updated_after.clone(),
-            query.updated_before.clone(),
-            query.last_updated_after.clone(),
-            query.last_updated_before.clone(),
+            query.created_after,
+            query.created_before,
+            query.updated_after,
+            query.updated_before,
+            query.last_updated_after,
+            query.last_updated_before,
         )
     }
 
@@ -452,12 +452,12 @@ impl SetScopeFilters {
             query.disabled,
             query.ready,
             query.update_enabled,
-            query.created_after.clone(),
-            query.created_before.clone(),
-            query.updated_after.clone(),
-            query.updated_before.clone(),
-            query.last_updated_after.clone(),
-            query.last_updated_before.clone(),
+            query.created_after,
+            query.created_before,
+            query.updated_after,
+            query.updated_before,
+            query.last_updated_after,
+            query.last_updated_before,
         )
     }
 
@@ -485,22 +485,22 @@ impl SetScopeFilters {
             qb.push(" AND s.update_enabled = ")
                 .push_bind(update_enabled);
         }
-        if let Some(value) = self.created_after.clone() {
+        if let Some(value) = self.created_after {
             qb.push(" AND s.created_at >= ").push_bind(value);
         }
-        if let Some(value) = self.created_before.clone() {
+        if let Some(value) = self.created_before {
             qb.push(" AND s.created_at <= ").push_bind(value);
         }
-        if let Some(value) = self.updated_after.clone() {
+        if let Some(value) = self.updated_after {
             qb.push(" AND s.updated_at >= ").push_bind(value);
         }
-        if let Some(value) = self.updated_before.clone() {
+        if let Some(value) = self.updated_before {
             qb.push(" AND s.updated_at <= ").push_bind(value);
         }
-        if let Some(value) = self.last_updated_after.clone() {
+        if let Some(value) = self.last_updated_after {
             qb.push(" AND s.last_updated >= ").push_bind(value);
         }
-        if let Some(value) = self.last_updated_before.clone() {
+        if let Some(value) = self.last_updated_before {
             qb.push(" AND s.last_updated <= ").push_bind(value);
         }
     }

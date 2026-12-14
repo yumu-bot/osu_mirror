@@ -21,17 +21,23 @@ use super::{
     error::{DownloadError, DownloadFailure},
     model::{
         DownloadProgress, DownloadRequest, DownloadResult, DownloaderConfig, HttpResponseInfo,
-        ResumeState, Segment,
+        ResumeState, ResumeToken, Segment,
     },
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
-pub struct Downloader {
+pub struct HttpTransport {
     client: Client,
     config: DownloaderConfig,
     files: Arc<Semaphore>,
+}
+
+struct TransferOptions<'a> {
+    headers: &'a header::HeaderMap,
+    requests: Option<usize>,
+    max_bytes: Option<u64>,
 }
 
 struct PartDownloadContext<'a> {
@@ -41,9 +47,10 @@ struct PartDownloadContext<'a> {
     total: u64,
     cancellation: &'a CancellationToken,
     progress: &'a DownloadProgress,
+    max_bytes: Option<u64>,
 }
 
-impl Downloader {
+impl HttpTransport {
     pub fn new(config: DownloaderConfig) -> Result<Self, DownloadError> {
         Self::with_cookie_store(config, Arc::new(Jar::default()))
     }
@@ -79,7 +86,24 @@ impl Downloader {
         })
     }
 
-    pub async fn download(
+    pub async fn download_url(
+        &self,
+        req: &super::BeatmapDownloadRequest,
+        url: impl Into<String>,
+        headers: header::HeaderMap,
+        resume: Option<ResumeState>,
+        skip_range_probe: bool,
+    ) -> Result<DownloadResult, Box<DownloadFailure>> {
+        let mut request = DownloadRequest::new(url, req.destination.clone());
+        request.headers = headers;
+        request.options = req.options.clone();
+        request.options.skip_range_probe = skip_range_probe;
+        request.progress = req.progress.clone();
+        request.resume = resume;
+        self.download(request).await
+    }
+
+    pub(crate) async fn download(
         &self,
         mut request: DownloadRequest,
     ) -> Result<DownloadResult, Box<DownloadFailure>> {
@@ -117,7 +141,11 @@ impl Downloader {
                 );
                 Err(Box::new(DownloadFailure {
                     reason,
-                    resume: request.resume,
+                    resume: request.resume.map(|state| ResumeToken {
+                        source_id: String::new(),
+                        state,
+                    }),
+                    source_id: String::new(),
                     response,
                 }))
             }
@@ -176,11 +204,14 @@ impl Downloader {
                 );
                 self.transfer(
                     state,
-                    headers,
-                    if options.skip_range_probe {
-                        None
-                    } else {
-                        Some(requests)
+                    TransferOptions {
+                        headers,
+                        requests: if options.skip_range_probe {
+                            None
+                        } else {
+                            Some(requests)
+                        },
+                        max_bytes: options.max_bytes,
                     },
                     &cancellation,
                     progress,
@@ -228,12 +259,20 @@ impl Downloader {
     async fn transfer(
         &self,
         state: &mut ResumeState,
-        headers: &header::HeaderMap,
-        requests: Option<usize>,
+        transfer_options: TransferOptions<'_>,
         cancellation: &CancellationToken,
         progress: &DownloadProgress,
         response_info: &mut Option<HttpResponseInfo>,
     ) -> Result<(), DownloadError> {
+        let TransferOptions {
+            headers,
+            requests,
+            max_bytes,
+        } = transfer_options;
+        check_size(max_bytes, progress.downloaded())?;
+        if let Some(total) = state.total {
+            check_size(max_bytes, total)?;
+        }
         if !state.segments.is_empty() && state.segments.iter().all(|part| part.complete) {
             *response_info = state.response.clone();
             return Ok(());
@@ -271,6 +310,9 @@ impl Downloader {
         }
         verify_encoding(&response)?;
         if response.status() == StatusCode::OK {
+            if let Some(total) = response.content_length() {
+                check_size(max_bytes, total)?;
+            }
             if state.segments.iter().any(|part| part.downloaded != 0) {
                 return Err(DownloadError::ResumeUnsupported);
             }
@@ -292,6 +334,7 @@ impl Downloader {
                 state.total,
                 cancellation,
                 progress,
+                max_bytes,
             )
             .await;
         }
@@ -322,6 +365,7 @@ impl Downloader {
             return Err(DownloadError::InvalidResponse("expected 200 or 206".into()));
         }
         let (start, end, total) = content_range(&response)?;
+        check_size(max_bytes, total)?;
         if start != 0 || end != 0 {
             return Err(DownloadError::InvalidResponse("invalid probe range".into()));
         }
@@ -401,6 +445,7 @@ impl Downloader {
                                 total,
                                 cancellation,
                                 progress,
+                                max_bytes,
                             },
                             part,
                             path,
@@ -438,6 +483,7 @@ impl Downloader {
             total,
             cancellation,
             progress,
+            max_bytes,
         } = context;
         check_cancelled(cancellation)?;
         let existing = match fs::metadata(&path).await {
@@ -503,7 +549,16 @@ impl Downloader {
         {
             return Err(DownloadError::ResourceChanged);
         }
-        download_body(response, &path, part, Some(length), cancellation, progress).await
+        download_body(
+            response,
+            &path,
+            part,
+            Some(length),
+            cancellation,
+            progress,
+            max_bytes,
+        )
+        .await
     }
 }
 
@@ -514,6 +569,7 @@ async fn download_body(
     expected: Option<u64>,
     cancellation: &CancellationToken,
     progress: &DownloadProgress,
+    max_bytes: Option<u64>,
 ) -> Result<(), DownloadError> {
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -533,8 +589,12 @@ async fn download_body(
                     "body exceeds expected size".into(),
                 ));
             }
-            file.write_all(&chunk).await?;
-            progress.add(next - part.downloaded);
+            let bytes = next - part.downloaded;
+            progress.reserve(bytes, max_bytes)?;
+            if let Err(error) = file.write_all(&chunk).await {
+                progress.subtract(bytes);
+                return Err(error.into());
+            }
             part.downloaded = next;
         }
         if expected.is_some_and(|size| part.downloaded != size) {
@@ -705,4 +765,12 @@ async fn create_directory(parent: &Path) -> Result<PathBuf, DownloadError> {
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+fn check_size(limit: Option<u64>, actual: u64) -> Result<(), DownloadError> {
+    if let Some(limit) = limit
+        && actual > limit {
+            return Err(DownloadError::SizeLimitExceeded { limit, actual });
+        }
+    Ok(())
 }
