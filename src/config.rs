@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 const DEFAULTS: &str = r#"
 [database]
-max_connections = 10
+max_connections = 64
 timeout_seconds = 15
 
 [log]
@@ -33,7 +33,7 @@ max_attempts = 5
 not_found_seconds = 900
 
 [downloader]
-concurrency = 4
+concurrency = 16
 requests_per_file = 4
 timeout_seconds = 1800
 max_attempts = 5

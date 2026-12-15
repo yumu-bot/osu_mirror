@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
-use rosu_v2::model::beatmap::BeatmapsetExtended;
+use rosu_v2::model::beatmap::{Beatmap, BeatmapsetExtended};
 
 use super::{
     error::MirrorError,
@@ -43,6 +43,49 @@ pub fn snapshot(set: &BeatmapsetExtended) -> Result<UpstreamSnapshot, MirrorErro
         .ok_or_else(|| MirrorError::Invalid("invalid upstream timestamp".into()))?,
         video: set.video,
         storyboard: set.storyboard,
+        beatmaps,
+    })
+}
+
+/// 从批量 getBeatmaps 返回的 Beatmap 列表构造单个谱面集的快照.
+pub fn snapshot_from_beatmaps(
+    set_id: u32,
+    maps: &[&Beatmap],
+    fallback_last_updated: DateTime<Utc>,
+    fallback_storyboard: bool,
+) -> Result<UpstreamSnapshot, MirrorError> {
+    if maps.is_empty() {
+        return Err(MirrorError::Invalid(
+            "upstream difficulty list empty".into(),
+        ));
+    }
+    let mapset = maps
+        .iter()
+        .find_map(|map| map.mapset.as_deref())
+        .ok_or_else(|| MirrorError::Invalid("upstream beatmapset missing".into()))?;
+    if mapset.mapset_id != set_id {
+        return Err(MirrorError::Invalid("upstream set id mismatch".into()));
+    }
+    let mut beatmaps: Vec<_> = maps
+        .iter()
+        .map(|map| UpstreamBeatmap {
+            id: map.map_id,
+            checksum: map.checksum.clone(),
+        })
+        .collect();
+    beatmaps.sort_by_key(|map| map.id);
+    if beatmaps.windows(2).any(|pair| pair[0].id == pair[1].id) {
+        return Err(MirrorError::Invalid("duplicate upstream beatmap".into()));
+    }
+    Ok(UpstreamSnapshot {
+        set_id: mapset.mapset_id,
+        title: mapset.title.clone(),
+        artist: mapset.artist.clone(),
+        creator: mapset.creator_name.to_string(),
+        status: format!("{:?}", mapset.status).to_ascii_lowercase(),
+        last_updated: fallback_last_updated,
+        video: mapset.video,
+        storyboard: fallback_storyboard,
         beatmaps,
     })
 }

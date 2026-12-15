@@ -1,4 +1,6 @@
-use chrono::{Duration, Utc};
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration, Utc};
 use rosu_v2::error::OsuError;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -8,6 +10,36 @@ use crate::{
     db::*,
     mirror::{model::UpstreamSnapshot, upstream},
 };
+
+const MAX_BATCH_BEATMAPS: usize = 50;
+
+fn extract_batch_ids(query: &ApiQueryRow) -> Option<Vec<u32>> {
+    if query.kind != ApiQueryKind::SetLookup {
+        return None;
+    }
+    let arr = query.metadata.get("beatmap_ids")?.as_array()?;
+    if arr.is_empty() || arr.len() > MAX_BATCH_BEATMAPS {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(arr.len());
+    for v in arr {
+        let id = u32::try_from(v.as_u64()?).ok()?;
+        if id == 0 {
+            return None;
+        }
+        ids.push(id);
+    }
+    Some(ids)
+}
+
+fn query_official_set_id(query: &ApiQueryRow) -> Option<u32> {
+    query
+        .metadata
+        .get("official_set_id")
+        .and_then(|id| id.as_u64())
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| *id > 0)
+}
 
 impl Jobs {
     pub(super) async fn api_loop(&self, stop: CancellationToken) -> Result<(), JobsError> {
@@ -97,6 +129,171 @@ impl Jobs {
                     continue;
                 }
             };
+            let lease = Duration::seconds(self.config.osu_api.timeout_seconds as i64 + 120);
+            if let Some(first_ids) = extract_batch_ids(&query) {
+                // 跨 beatmapset 拼批, 严格保证单次请求不超过 50 张 beatmap.
+                let mut batch = vec![(query, first_ids)];
+                let mut remaining = MAX_BATCH_BEATMAPS.saturating_sub(batch[0].1.len());
+                while remaining > 0 {
+                    let Some(extra) = self
+                        .mirror
+                        .db
+                        .claim_batchable_api_query(lease, remaining as i32)
+                        .await?
+                    else {
+                        break;
+                    };
+                    if let Some(ids) = extract_batch_ids(&extra)
+                        && ids.len() <= remaining
+                    {
+                        remaining -= ids.len();
+                        batch.push((extra, ids));
+                    } else {
+                        let _ = self
+                            .mirror
+                            .db
+                            .requeue_api_query(
+                                extra.id,
+                                extra.fencing,
+                                Utc::now(),
+                                "batch size mismatch",
+                            )
+                            .await;
+                        break;
+                    }
+                }
+                let all_ids: Vec<u32> = batch
+                    .iter()
+                    .flat_map(|(_, ids)| ids.iter().copied())
+                    .collect();
+                let batch_sets = batch.len();
+                let batch_maps = all_ids.len();
+                let result = tokio::select! {
+                    _ = stop.cancelled() => {
+                        self.mirror.db.record_api_event(event_id, ApiEventState::Unknown).await?;
+                        for (q, _) in &batch {
+                            let _ = self.mirror.db.requeue_api_query(q.id, q.fencing, Utc::now(), "service stopping").await;
+                        }
+                        return Ok(());
+                    }
+                    result = tokio::time::timeout(
+                        std::time::Duration::from_secs(self.config.osu_api.timeout_seconds),
+                        self.api.beatmapsets(all_ids).instrument(tracing::debug_span!("api_batch_query", sets = batch_sets, beatmaps = batch_maps)),
+                    ) => match result {
+                        Ok(Ok(maps)) => Ok(maps),
+                        Ok(Err(err)) => Err(JobsError::Api(err)),
+                        Err(_) => Err(JobsError::Api(OsuError::RequestTimeout)),
+                    },
+                };
+                match result {
+                    Ok(maps) => {
+                        self.mirror
+                            .db
+                            .record_api_event(event_id, ApiEventState::Sent)
+                            .await?;
+                        let mut grouped: HashMap<u32, Vec<&rosu_v2::model::beatmap::Beatmap>> =
+                            HashMap::new();
+                        for map in &maps {
+                            grouped.entry(map.mapset_id).or_default().push(map);
+                        }
+                        for (q, _) in &batch {
+                            let finish = match query_official_set_id(q) {
+                                Some(set_id) => match grouped.get(&set_id) {
+                                    Some(set_maps) if !set_maps.is_empty() => {
+                                        let fallback_updated = q
+                                            .metadata
+                                            .get("last_updated")
+                                            .and_then(|v| v.as_str())
+                                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                                            .map(|dt| dt.with_timezone(&Utc))
+                                            .unwrap_or_else(Utc::now);
+                                        let fallback_storyboard = q
+                                            .metadata
+                                            .get("storyboard")
+                                            .and_then(|v| v.as_bool())
+                                            .unwrap_or(false);
+                                        match upstream::snapshot_from_beatmaps(
+                                            set_id,
+                                            set_maps,
+                                            fallback_updated,
+                                            fallback_storyboard,
+                                        )
+                                        .and_then(|snap| {
+                                            serde_json::to_string(&snap).map_err(|_| {
+                                                crate::mirror::error::MirrorError::Invalid(
+                                                    "snapshot serialize failed".into(),
+                                                )
+                                            })
+                                        }) {
+                                            Ok(summary) => ApiQueryFinish::Done {
+                                                summary: Some(summary),
+                                            },
+                                            Err(_) => ApiQueryFinish::Failed {
+                                                error: "invalid batch snapshot".into(),
+                                            },
+                                        }
+                                    }
+                                    _ => ApiQueryFinish::Missing {
+                                        until: Utc::now()
+                                            + Duration::seconds(
+                                                self.config.osu_api.not_found_seconds as i64,
+                                            ),
+                                    },
+                                },
+                                None => ApiQueryFinish::Failed {
+                                    error: "invalid set query".into(),
+                                },
+                            };
+                            let _ = self
+                                .mirror
+                                .db
+                                .finish_api_query(q.id, q.fencing, finish)
+                                .await;
+                        }
+                    }
+                    Err(error) => {
+                        let limited = matches!(
+                            &error,
+                            JobsError::Api(
+                                OsuError::ServiceUnavailable { .. } | OsuError::Parsing { .. }
+                            )
+                        ) || matches!(&error, JobsError::Api(OsuError::Response {status,..}) if status.as_u16() == 429 || status.as_u16() == 503);
+                        tracing::warn!(sets = batch_sets, beatmaps = batch_maps, limited, "api batch query failed");
+                        self.mirror
+                            .db
+                            .record_api_event(event_id, ApiEventState::Failed)
+                            .await?;
+                        if limited {
+                            self.mirror
+                                .db
+                                .upsert_service_cooldown(
+                                    "api",
+                                    Utc::now()
+                                        + Duration::seconds(
+                                            self.config.osu_api.retry_seconds as i64,
+                                        ),
+                                    1,
+                                    "upstream API unavailable",
+                                )
+                                .await?;
+                        }
+                        for (q, _) in &batch {
+                            let _ = self
+                                .mirror
+                                .db
+                                .finish_api_query(
+                                    q.id,
+                                    q.fencing,
+                                    ApiQueryFinish::Failed {
+                                        error: "upstream API query failed".into(),
+                                    },
+                                )
+                                .await;
+                        }
+                    }
+                }
+                continue;
+            }
             let result = tokio::select! {
                 _ = stop.cancelled() => {
                     self.mirror.db.record_api_event(event_id,ApiEventState::Unknown).await?;
@@ -237,6 +434,29 @@ impl Jobs {
                 spec.job_id = Some(job.row.id);
                 spec.beatmap_id = job.row.metadata.get("beatmap_id").and_then(|v| v.as_i64());
                 spec.metadata = job.row.metadata.clone();
+                if kind == ApiQueryKind::SetLookup
+                    && job.row.kind == JobKind::CheckUpdate
+                    && let Some(set_id) = job.row.beatmapset_id
+                {
+                    let ids = self.mirror.db.list_active_beatmap_ids(set_id).await?;
+                    // 仅当该 set 的难度数在 1..=50 之间时走 getBeatmaps 拼批; 超过 50 走 beatmapset 接口.
+                    if !ids.is_empty() && ids.len() <= MAX_BATCH_BEATMAPS {
+                        if let Some(obj) = spec.metadata.as_object_mut() {
+                            obj.insert("beatmap_ids".into(), serde_json::json!(ids));
+                            if let Some(set) = self.mirror.db.get_set(set_id).await? {
+                                if let Some(updated) = set.last_updated {
+                                    obj.insert(
+                                        "last_updated".into(),
+                                        serde_json::json!(updated.to_rfc3339()),
+                                    );
+                                }
+                                if let Some(sb) = set.metadata.get("storyboard").and_then(|v| v.as_bool()) {
+                                    obj.insert("storyboard".into(), serde_json::json!(sb));
+                                }
+                            }
+                        }
+                    }
+                }
                 spec.priority = if admin { 100 } else { 0 };
                 self.mirror.db.enqueue_api_query(&spec).await?.job_id
             }

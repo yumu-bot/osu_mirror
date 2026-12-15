@@ -49,7 +49,7 @@ impl Jobs {
                     .await
             });
         }
-        let import_workers = self.config.downloader.concurrency.max(2);
+        let import_workers = self.config.downloader.concurrency.clamp(2, 4);
         for index in 0..import_workers {
             let jobs = self.clone();
             let stop = shutdown.child_token();

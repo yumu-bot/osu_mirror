@@ -45,6 +45,22 @@ impl Db {
         Ok(row)
     }
 
+    pub async fn list_active_beatmap_ids(&self, set_id: i64) -> Result<Vec<u32>, DbError> {
+        let rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT beatmap_id FROM beatmaps
+             WHERE set_id = $1 AND active
+             ORDER BY beatmap_id",
+        )
+        .bind(set_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id,)| u32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .collect())
+    }
+
     pub async fn get_set_by_official(
         &self,
         official_set_id: i64,

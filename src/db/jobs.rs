@@ -783,6 +783,41 @@ impl Db {
         Ok(row)
     }
 
+    /// 领取下一条可拼批的 set_lookup 查询, 且其 beatmap_ids 数量不超过 max_ids (严格 <= 50).
+    pub async fn claim_batchable_api_query(
+        &self,
+        lease: chrono::Duration,
+        max_ids: i32,
+    ) -> Result<Option<ApiQueryRow>, DbError> {
+        if max_ids <= 0 {
+            return Ok(None);
+        }
+        let row = sqlx::query_as::<_, ApiQueryRow>(
+            "UPDATE api_queries
+             SET state = 'running', started_at = now(), lease_expires_at = $1,
+                 fencing = fencing + 1
+             WHERE id = (
+                 SELECT id FROM api_queries
+                 WHERE state = 'queued' AND run_after <= now()
+                   AND kind = 'set_lookup'
+                   AND jsonb_typeof(metadata->'beatmap_ids') = 'array'
+                   AND jsonb_array_length(metadata->'beatmap_ids') BETWEEN 1 AND $2
+                   AND (job_id IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM jobs j
+                       WHERE j.id = api_queries.job_id AND j.state IN ('cancelled', 'failed')))
+                 ORDER BY priority DESC, run_after, id
+                 FOR UPDATE SKIP LOCKED
+                 LIMIT 1
+             )
+             RETURNING *",
+        )
+        .bind(Utc::now() + lease)
+        .bind(max_ids)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     /// quota 满/冷却等推迟, 不记为失败; fencing 不符说明已被重新领取.
     pub async fn requeue_api_query(
         &self,
