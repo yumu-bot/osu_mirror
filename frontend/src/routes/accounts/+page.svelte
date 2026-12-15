@@ -22,14 +22,12 @@
 	let error = $state('');
 	let feedback = $state('');
 
-	// 新增弹窗
 	let createOpen = $state(false);
 	let newName = $state('');
 	let newLimit = $state('100');
 	let newSession = $state('');
 	let saving = $state(false);
 
-	// 编辑弹窗
 	let editOpen = $state(false);
 	let editing = $state<AccountSummary | null>(null);
 	let editLimit = $state('');
@@ -128,7 +126,7 @@
 </script>
 
 <div class="space-y-4">
-	<div class="flex items-center justify-between gap-2">
+	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="text-sm text-muted-foreground">共 {items.length} 个下载账号（会话凭据永不回显）</div>
 		<div class="flex items-center gap-2">
 			<Button size="sm" onclick={() => (createOpen = true)} class="gap-1.5">
@@ -148,7 +146,63 @@
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
 	{/if}
 
-	<Card.Root>
+	<!-- 移动端卡片列表 -->
+	<div class="space-y-2.5 md:hidden">
+		{#if loading && items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">加载中...</Card.Content></Card.Root>
+		{:else if items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">暂无下载账号</Card.Content></Card.Root>
+		{:else}
+			{#each items as acc (acc.id)}
+				<Card.Root>
+					<Card.Content class="space-y-2.5 p-3.5">
+						<div class="flex items-center justify-between gap-2">
+							<div>
+								<span class="text-sm font-medium">{acc.name}</span>
+								<span class="ml-1.5 font-mono text-xs text-muted-foreground">#{acc.id}</span>
+							</div>
+							<div class="flex items-center gap-1">
+								<Badge variant={acc.enabled ? 'default' : 'secondary'} class="text-[10px]">
+									{acc.enabled ? '启用' : '停用'}
+								</Badge>
+								<Badge variant={statusVariant(acc.status)} class="text-[10px]">{acc.status}</Badge>
+							</div>
+						</div>
+						<div class="space-y-1">
+							<div class="flex justify-between text-xs text-muted-foreground">
+								<span>24h 额度: {acc.used} / {acc.daily_limit}</span>
+								<span>剩余 {acc.remaining}</span>
+							</div>
+							<Progress value={formatPercent(acc.used, acc.daily_limit)} />
+						</div>
+						{#if acc.cooldown_until || acc.last_error}
+							<div class="space-y-0.5 text-xs text-muted-foreground">
+								{#if acc.cooldown_until}
+									<div>冷却至: {formatDateTime(acc.cooldown_until)}</div>
+								{/if}
+								{#if acc.last_error}
+									<div class="truncate text-destructive">错误: {acc.last_error}</div>
+								{/if}
+							</div>
+						{/if}
+						<div class="flex justify-end gap-1.5 pt-1">
+							<Button size="sm" variant="outline" onclick={() => openEdit(acc)} class="h-7 gap-1 px-2 text-xs">
+								<Pencil class="size-3" />
+								编辑
+							</Button>
+							<Button size="sm" variant="destructive" onclick={() => handleDelete(acc)} class="h-7 gap-1 px-2 text-xs">
+								<Trash2 class="size-3" />
+								删除
+							</Button>
+						</div>
+					</Card.Content>
+				</Card.Root>
+			{/each}
+		{/if}
+	</div>
+
+	<!-- PC 端表格 -->
+	<Card.Root class="hidden md:block">
 		<div class="overflow-x-auto">
 			<Table.Root>
 				<Table.Header>
@@ -223,7 +277,6 @@
 	</Card.Root>
 </div>
 
-<!-- 添加账号弹窗 -->
 <Dialog.Root bind:open={createOpen}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
@@ -251,7 +304,6 @@
 	</Dialog.Content>
 </Dialog.Root>
 
-<!-- 编辑账号弹窗 -->
 <Dialog.Root bind:open={editOpen}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>

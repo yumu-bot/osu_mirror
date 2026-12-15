@@ -75,7 +75,36 @@
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
 	{/if}
 
-	<Card.Root>
+	<!-- 移动端卡片列表 -->
+	<div class="space-y-2.5 md:hidden">
+		{#if loading && items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">加载中...</Card.Content></Card.Root>
+		{:else if items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">暂无文件记录</Card.Content></Card.Root>
+		{:else}
+			{#each items as f (f.id)}
+				{@const sid = f.official_set_id ?? f.set_id}
+				<Card.Root>
+					<Card.Content class="space-y-2 p-3.5">
+						<div class="break-all font-mono text-xs font-medium">{f.path}</div>
+						<a href="/beatmapsets/{sid}" class="block truncate text-xs text-muted-foreground hover:underline">
+							#{sid} {f.set_title || ''}
+						</a>
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex items-center gap-1">
+								<Badge variant="outline" class="text-[10px]">{f.role}</Badge>
+								<Badge variant={statusVariant(f.blob_status)} class="text-[10px]">{f.blob_status}</Badge>
+							</div>
+							<span class="font-mono text-xs text-muted-foreground">{formatBytes(f.size)}</span>
+						</div>
+					</Card.Content>
+				</Card.Root>
+			{/each}
+		{/if}
+	</div>
+
+	<!-- PC 端表格 -->
+	<Card.Root class="hidden md:block">
 		<div class="overflow-x-auto">
 			<Table.Root>
 				<Table.Header>
@@ -102,13 +131,14 @@
 						</Table.Row>
 					{:else}
 						{#each items as f (f.id)}
+							{@const sid = f.official_set_id ?? f.set_id}
 							<Table.Row>
 								<Table.Cell class="max-w-xs truncate font-mono text-xs" title={f.path}>
 									{f.path}
 								</Table.Cell>
 								<Table.Cell class="max-w-xs truncate text-xs">
-									<a href="/beatmapsets/{f.set_id}" class="hover:underline">
-										#{f.set_id} {f.set_title || ''}
+									<a href="/beatmapsets/{sid}" class="hover:underline">
+										#{sid} {f.set_title || ''}
 									</a>
 								</Table.Cell>
 								<Table.Cell><Badge variant="outline">{f.role}</Badge></Table.Cell>
@@ -125,7 +155,7 @@
 	</Card.Root>
 
 	{#if pagination}
-		<div class="flex items-center justify-between text-sm text-muted-foreground">
+		<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
 			<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
 			<div class="flex items-center gap-2">
 				<Button

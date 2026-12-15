@@ -88,7 +88,7 @@
 	{/if}
 
 	{#if stats}
-		<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 			<Card.Root>
 				<Card.Header class="pb-2"><Card.Title class="text-sm text-muted-foreground">Blob 总占用</Card.Title></Card.Header>
 				<Card.Content>
@@ -129,14 +129,36 @@
 	{/if}
 
 	<Tabs.Root value="history">
-		<Tabs.List>
-			<Tabs.Trigger value="history">清理历史 ({history.length})</Tabs.Trigger>
-			<Tabs.Trigger value="blobs">Blobs ({blobs.length})</Tabs.Trigger>
-			<Tabs.Trigger value="managed">托管文件 ({managedFiles.length})</Tabs.Trigger>
+		<Tabs.List class="grid w-full grid-cols-3 sm:inline-flex sm:w-auto">
+			<Tabs.Trigger value="history" class="text-xs sm:text-sm">清理历史 ({history.length})</Tabs.Trigger>
+			<Tabs.Trigger value="blobs" class="text-xs sm:text-sm">Blobs ({blobs.length})</Tabs.Trigger>
+			<Tabs.Trigger value="managed" class="text-xs sm:text-sm">托管文件 ({managedFiles.length})</Tabs.Trigger>
 		</Tabs.List>
 
 		<Tabs.Content value="history" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#if history.length === 0}
+					<Card.Root><Card.Content class="py-6 text-center text-sm text-muted-foreground">暂无清理历史</Card.Content></Card.Root>
+				{:else}
+					{#each history as h (h.job_id)}
+						<Card.Root>
+							<Card.Content class="space-y-1.5 p-3.5 text-xs">
+								<div class="flex items-center justify-between">
+									<span class="font-mono font-medium">#{h.job_id}</span>
+									<Badge variant={statusVariant(h.state)} class="text-[10px]">{h.state}</Badge>
+								</div>
+								<div class="flex justify-between text-muted-foreground">
+									<span>扫描/删除: {h.report ? `${h.report.scanned} / ${h.report.deleted}` : '-'}</span>
+									<span class="font-mono">释放 {h.report ? formatBytes(h.report.released_bytes) : '-'}</span>
+								</div>
+								<div class="text-muted-foreground">{formatDateTime(h.finished_at)}</div>
+							</Card.Content>
+						</Card.Root>
+					{/each}
+				{/if}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>
@@ -175,7 +197,25 @@
 		</Tabs.Content>
 
 		<Tabs.Content value="blobs" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#each blobs as b (b.hash)}
+					<Card.Root>
+						<Card.Content class="space-y-1.5 p-3.5 text-xs">
+							<div class="flex items-center justify-between gap-2">
+								<span class="truncate font-mono font-medium">{b.hash}</span>
+								<Badge variant={statusVariant(b.status)} class="shrink-0 text-[10px]">{b.status}</Badge>
+							</div>
+							<div class="flex justify-between text-muted-foreground">
+								<span>引用: {b.file_refs}/{b.beatmap_refs}/{b.job_refs}</span>
+								<span class="font-mono">{formatBytes(b.size)}</span>
+							</div>
+							<div class="text-muted-foreground">{formatDateTime(b.created_at)}</div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>
@@ -206,7 +246,25 @@
 		</Tabs.Content>
 
 		<Tabs.Content value="managed" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#each managedFiles as mf (mf.id)}
+					<Card.Root>
+						<Card.Content class="space-y-1.5 p-3.5 text-xs">
+							<div class="break-all font-mono font-medium">#{mf.id} {mf.rel_path}</div>
+							<div class="flex items-center justify-between gap-2">
+								<div class="flex gap-1">
+									<Badge variant="outline" class="text-[10px]">{mf.category}</Badge>
+									<Badge variant={statusVariant(mf.status)} class="text-[10px]">{mf.status}</Badge>
+								</div>
+								<span class="font-mono text-muted-foreground">{formatBytes(mf.size)}</span>
+							</div>
+							<div class="text-muted-foreground">过期: {formatDateTime(mf.expires_at)}</div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>

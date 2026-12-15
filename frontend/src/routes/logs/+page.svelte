@@ -59,15 +59,32 @@
 	{/if}
 
 	<Tabs.Root value="audit">
-		<Tabs.List class="flex flex-wrap">
-			<Tabs.Trigger value="audit">审计事件 ({adminEvents.length})</Tabs.Trigger>
-			<Tabs.Trigger value="downloads">下载事件 ({downloadEvents.length})</Tabs.Trigger>
-			<Tabs.Trigger value="queries">API 查询 ({apiQueries.length})</Tabs.Trigger>
-			<Tabs.Trigger value="requests">API 请求 ({apiRequests.length})</Tabs.Trigger>
+		<Tabs.List class="grid w-full grid-cols-2 gap-1 sm:inline-flex sm:w-auto">
+			<Tabs.Trigger value="audit" class="text-xs sm:text-sm">审计 ({adminEvents.length})</Tabs.Trigger>
+			<Tabs.Trigger value="downloads" class="text-xs sm:text-sm">下载 ({downloadEvents.length})</Tabs.Trigger>
+			<Tabs.Trigger value="queries" class="text-xs sm:text-sm">API 查询 ({apiQueries.length})</Tabs.Trigger>
+			<Tabs.Trigger value="requests" class="text-xs sm:text-sm">API 请求 ({apiRequests.length})</Tabs.Trigger>
 		</Tabs.List>
 
 		<Tabs.Content value="audit" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#each adminEvents as ev (ev.id)}
+					<Card.Root>
+						<Card.Content class="space-y-1.5 p-3.5 text-xs">
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-medium">{ev.action}</span>
+								<Badge variant={statusVariant(ev.result)} class="text-[10px]">{ev.result}</Badge>
+							</div>
+							<div class="flex justify-between text-muted-foreground">
+								<span class="font-mono">#{ev.id} · {ev.object_type} #{ev.object_id ?? '-'}</span>
+								<span>{formatDateTime(ev.at)}</span>
+							</div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>
@@ -96,7 +113,25 @@
 		</Tabs.Content>
 
 		<Tabs.Content value="downloads" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#each downloadEvents as ev (ev.id)}
+					<Card.Root>
+						<Card.Content class="space-y-1.5 p-3.5 text-xs">
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-medium">{ev.account_name || `#${ev.account_id}`}</span>
+								<Badge variant={statusVariant(ev.state)} class="text-[10px]">{ev.state}</Badge>
+							</div>
+							<div class="flex justify-between text-muted-foreground">
+								<span class="font-mono">#{ev.id} · Set {ev.beatmapset_id ?? '-'}</span>
+								<span class="font-mono">{formatBytes(ev.bytes)}</span>
+							</div>
+							<div class="text-muted-foreground">{formatDateTime(ev.reserved_at)}</div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>
@@ -127,7 +162,24 @@
 		</Tabs.Content>
 
 		<Tabs.Content value="queries" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#each apiQueries as q (q.id)}
+					<Card.Root>
+						<Card.Content class="space-y-1.5 p-3.5 text-xs">
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-medium">{q.kind}</span>
+								<Badge variant={statusVariant(q.state)} class="text-[10px]">{q.state}</Badge>
+							</div>
+							<div class="flex justify-between text-muted-foreground">
+								<span class="font-mono">#{q.id} · Set {q.set_id ?? '-'} / BM {q.beatmap_id ?? '-'}</span>
+								<span>{formatDateTime(q.requested_at)}</span>
+							</div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>
@@ -156,7 +208,24 @@
 		</Tabs.Content>
 
 		<Tabs.Content value="requests" class="mt-4">
-			<Card.Root>
+			<div class="space-y-2.5 md:hidden">
+				{#each apiRequests as r (r.id)}
+					<Card.Root>
+						<Card.Content class="space-y-1.5 p-3.5 text-xs">
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-medium">{r.source}</span>
+								<Badge variant={statusVariant(r.state)} class="text-[10px]">{r.state}</Badge>
+							</div>
+							<div class="flex justify-between text-muted-foreground">
+								<span class="font-mono">#{r.id} · Query #{r.query_id ?? '-'}</span>
+								<span>{formatDateTime(r.reserved_at)}</span>
+							</div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<Card.Root class="hidden md:block">
 				<div class="overflow-x-auto">
 					<Table.Root>
 						<Table.Header>

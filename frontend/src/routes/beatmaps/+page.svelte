@@ -1,38 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import {
-		api,
-		formatApiError,
-		beatmapBackgroundUrl,
-		beatmapAudioUrl,
-		beatmapOsuUrl,
-		beatmapFileUrl
-	} from '#lib/api/client';
+	import { api, formatApiError } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
-	import { formatBytes, formatNumber, statusVariant } from '#lib/format';
+	import { formatBytes, formatNumber } from '#lib/format';
+	import BeatmapPreviewDialog from '#lib/components/BeatmapPreviewDialog.svelte';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
-	import * as Dialog from '#lib/components/ui/dialog';
-	import * as Tabs from '#lib/components/ui/tabs';
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
 	import { Badge } from '#lib/components/ui/badge';
-	import {
-		Search,
-		RefreshCw,
-		Eye,
-		Download,
-		ChevronLeft,
-		ChevronRight,
-		Image,
-		Music,
-		Film,
-		FileText,
-		File
-	} from '@lucide/svelte';
+	import { Search, RefreshCw, Eye, ChevronLeft, ChevronRight } from '@lucide/svelte';
 
 	type BeatmapListView = components['schemas']['BeatmapListView'];
-	type FileListView = components['schemas']['FileListView'];
 	type CatalogPagination = components['schemas']['CatalogPagination'];
 
 	let items = $state<BeatmapListView[]>([]);
@@ -45,14 +24,8 @@
 	let pageNum = $state(1);
 	const pageSize = 20;
 
-	// 谱面预览 + 所属谱面集文件卡片弹窗
 	let previewOpen = $state(false);
 	let current = $state<BeatmapListView | null>(null);
-	let osuText = $state('');
-	let osuLoading = $state(false);
-	let osuError = $state('');
-	let setFiles = $state<FileListView[]>([]);
-	let setFilesLoading = $state(false);
 
 	async function load() {
 		loading = true;
@@ -73,49 +46,9 @@
 		pagination = data.pagination;
 	}
 
-	async function openPreview(bm: BeatmapListView) {
+	function openPreview(bm: BeatmapListView) {
 		current = bm;
 		previewOpen = true;
-		osuText = '';
-		osuError = '';
-		osuLoading = true;
-		setFiles = [];
-		setFilesLoading = true;
-
-		// 并行加载 .osu 文本与所属谱面集全部文件
-		const osuPromise = fetch(beatmapOsuUrl(bm.beatmap_id))
-			.then(async (res) => {
-				if (!res.ok) throw new Error(`HTTP ${res.status}`);
-				osuText = await res.text();
-			})
-			.catch((e) => {
-				osuError = e instanceof Error ? e.message : '加载 .osu 失败';
-			})
-			.finally(() => {
-				osuLoading = false;
-			});
-
-		const filesPromise = api
-			.GET('/api/admin/beatmapsets/{id}/files', {
-				params: { path: { id: bm.set_id }, query: { page: 1, page_size: 500 } }
-			})
-			.then(({ data }) => {
-				setFiles = data?.items ?? [];
-			})
-			.finally(() => {
-				setFilesLoading = false;
-			});
-
-		await Promise.all([osuPromise, filesPromise]);
-	}
-
-	function fileIcon(role: string) {
-		const r = role.toLowerCase();
-		if (r.includes('image') || r.includes('bg') || r.includes('background')) return Image;
-		if (r.includes('audio')) return Music;
-		if (r.includes('video')) return Film;
-		if (r.includes('osu') || r.includes('storyboard')) return FileText;
-		return File;
 	}
 
 	function handleSearch(e: SubmitEvent) {
@@ -159,7 +92,47 @@
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
 	{/if}
 
-	<Card.Root>
+	<!-- 移动端卡片列表 -->
+	<div class="space-y-2.5 md:hidden">
+		{#if loading && items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">加载中...</Card.Content></Card.Root>
+		{:else if items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">暂无谱面数据</Card.Content></Card.Root>
+		{:else}
+			{#each items as bm (bm.id)}
+				{@const sid = bm.official_set_id ?? bm.set_id}
+				<Card.Root>
+					<Card.Content class="space-y-2.5 p-3.5">
+						<div class="flex items-start justify-between gap-2">
+							<div class="min-w-0">
+								<div class="truncate text-sm font-medium">{bm.difficulty}</div>
+								<a href="/beatmapsets/{sid}" class="block truncate text-xs text-muted-foreground hover:underline">
+									#{sid} {bm.set_title || ''}
+								</a>
+							</div>
+							<span class="shrink-0 font-mono text-xs text-muted-foreground">#{bm.beatmap_id}</span>
+						</div>
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex flex-wrap items-center gap-1">
+								<Badge variant="outline" class="text-[10px]">{bm.mode}</Badge>
+								{#if bm.background_path}<Badge variant="secondary" class="text-[10px]">背景</Badge>{/if}
+								{#if bm.audio_path}<Badge variant="secondary" class="text-[10px]">音频</Badge>{/if}
+								{#if bm.video_path}<Badge variant="secondary" class="text-[10px]">视频</Badge>{/if}
+								<span class="font-mono text-xs text-muted-foreground">{formatBytes(bm.osu_size)}</span>
+							</div>
+							<Button size="sm" variant="outline" onclick={() => openPreview(bm)} class="h-7 shrink-0 gap-1 px-2.5 text-xs">
+								<Eye class="size-3.5" />
+								预览
+							</Button>
+						</div>
+					</Card.Content>
+				</Card.Root>
+			{/each}
+		{/if}
+	</div>
+
+	<!-- PC 端表格 -->
+	<Card.Root class="hidden md:block">
 		<div class="overflow-x-auto">
 			<Table.Root>
 				<Table.Header>
@@ -187,15 +160,16 @@
 						</Table.Row>
 					{:else}
 						{#each items as bm (bm.id)}
+							{@const sid = bm.official_set_id ?? bm.set_id}
 							<Table.Row>
 								<Table.Cell class="font-mono text-xs">{bm.beatmap_id}</Table.Cell>
 								<Table.Cell class="max-w-xs">
 									<div class="truncate font-medium">{bm.difficulty}</div>
 									<a
-										href="/beatmapsets/{bm.set_id}"
+										href="/beatmapsets/{sid}"
 										class="block truncate text-xs text-muted-foreground hover:underline"
 									>
-										#{bm.set_id} {bm.set_title || ''}
+										#{sid} {bm.set_title || ''}
 									</a>
 								</Table.Cell>
 								<Table.Cell><Badge variant="outline">{bm.mode}</Badge></Table.Cell>
@@ -228,7 +202,7 @@
 	</Card.Root>
 
 	{#if pagination}
-		<div class="flex items-center justify-between text-sm text-muted-foreground">
+		<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
 			<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
 			<div class="flex items-center gap-2">
 				<Button
@@ -260,105 +234,4 @@
 	{/if}
 </div>
 
-<!-- 谱面预览与文件卡片弹窗 -->
-<Dialog.Root bind:open={previewOpen}>
-	<Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
-		{#if current}
-			<Dialog.Header>
-				<Dialog.Title>{current.difficulty} (#{current.beatmap_id})</Dialog.Title>
-				<Dialog.Description>
-					所属谱面集 #{current.set_id} {current.set_title || ''}
-				</Dialog.Description>
-			</Dialog.Header>
-
-			<Tabs.Root value="preview" class="mt-2">
-				<Tabs.List>
-					<Tabs.Trigger value="preview">媒体与 .osu 预览</Tabs.Trigger>
-					<Tabs.Trigger value="files">谱面集全部文件 ({setFiles.length})</Tabs.Trigger>
-				</Tabs.List>
-
-				<Tabs.Content value="preview" class="mt-4 space-y-4">
-					{#if current.background_path}
-						<div class="space-y-1.5">
-							<div class="text-xs font-medium text-muted-foreground">背景图 ({current.background_path})</div>
-							<img
-								src={beatmapBackgroundUrl(current.beatmap_id)}
-								alt={current.difficulty}
-								class="max-h-64 w-full rounded-md border object-cover"
-							/>
-						</div>
-					{/if}
-
-					{#if current.audio_path}
-						<div class="space-y-1.5">
-							<div class="text-xs font-medium text-muted-foreground">音频 ({current.audio_path})</div>
-							<audio controls class="w-full" src={beatmapAudioUrl(current.beatmap_id)}></audio>
-						</div>
-					{/if}
-
-					<div class="space-y-1.5">
-						<div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
-							<span>.osu 文本内容</span>
-							<a
-								href={beatmapOsuUrl(current.beatmap_id)}
-								target="_blank"
-								rel="noreferrer"
-								class="hover:underline"
-							>
-								下载 .osu
-							</a>
-						</div>
-						{#if osuLoading}
-							<div class="rounded-md border p-4 text-xs text-muted-foreground">加载中...</div>
-						{:else if osuError}
-							<div class="rounded-md border border-destructive p-4 text-xs text-destructive">{osuError}</div>
-						{:else}
-							<pre class="max-h-72 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed">{osuText}</pre>
-						{/if}
-					</div>
-				</Tabs.Content>
-
-				<Tabs.Content value="files" class="mt-4">
-					{#if setFilesLoading}
-						<div class="py-8 text-center text-sm text-muted-foreground">加载文件列表中...</div>
-					{:else if setFiles.length === 0}
-						<div class="py-8 text-center text-sm text-muted-foreground">暂无文件</div>
-					{:else}
-						<div class="grid gap-3 sm:grid-cols-2">
-							{#each setFiles as f (f.id)}
-								{@const Icon = fileIcon(f.role)}
-								<Card.Root class="flex flex-col justify-between">
-									<Card.Header class="p-3 pb-2">
-										<div class="flex items-start justify-between gap-2">
-											<div class="flex min-w-0 items-center gap-2">
-												<Icon class="size-4 shrink-0 text-muted-foreground" />
-												<span class="truncate text-sm font-medium" title={f.path}>{f.path}</span>
-											</div>
-											<Badge variant={statusVariant(f.blob_status)} class="shrink-0 text-[10px]">
-												{f.role}
-											</Badge>
-										</div>
-									</Card.Header>
-									<Card.Content class="flex items-center justify-between p-3 pt-0 text-xs text-muted-foreground">
-										<span class="font-mono">{formatBytes(f.size)}</span>
-										<Button
-											size="sm"
-											variant="outline"
-											href={beatmapFileUrl(current.beatmap_id, f.path)}
-											target="_blank"
-											rel="noreferrer"
-											class="h-7 gap-1 px-2 text-xs"
-										>
-											<Download class="size-3" />
-											下载
-										</Button>
-									</Card.Content>
-								</Card.Root>
-							{/each}
-						</div>
-					{/if}
-				</Tabs.Content>
-			</Tabs.Root>
-		{/if}
-	</Dialog.Content>
-</Dialog.Root>
+<BeatmapPreviewDialog bind:open={previewOpen} beatmap={current} />

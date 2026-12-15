@@ -5,7 +5,7 @@ import { defineConfig, loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, '.', '');
-	const apiTarget = env.VITE_API_TARGET || 'http://127.0.0.1:3000';
+	const apiTarget = env.VITE_API_TARGET || 'http://127.0.0.1:6487';
 
 	return {
 		plugins: [

@@ -24,26 +24,26 @@
 	let error = $state('');
 	let feedback = $state('');
 
-	// 筛选条件
 	let q = $state('');
 	let source = $state('');
 	let disabledFilter = $state('');
 	let pageNum = $state(1);
 	const pageSize = 20;
 
-	// 批量选择
 	let selectedIds = $state<number[]>([]);
 	let batchLoading = $state(false);
 
-	// 主动缓存弹窗
 	let cacheDialogOpen = $state(false);
 	let cacheSetId = $state('');
 	let cacheLoading = $state(false);
 
-	// 上传 .osz 弹窗
 	let uploadDialogOpen = $state(false);
 	let uploadFiles = $state<FileList | null>(null);
 	let uploadLoading = $state(false);
+
+	function routeSetId(item: BeatmapsetSummary): number {
+		return item.official_set_id ?? item.id;
+	}
 
 	async function load() {
 		loading = true;
@@ -82,7 +82,7 @@
 	}
 
 	function toggleAll(checked: boolean) {
-		selectedIds = checked ? items.map((i) => i.id) : [];
+		selectedIds = checked ? items.map((i) => routeSetId(i)) : [];
 	}
 
 	async function runBatch(action: BatchAction, updateEnabled?: boolean) {
@@ -166,7 +166,6 @@
 </script>
 
 <div class="space-y-4">
-	<!-- 工具栏 -->
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<form onsubmit={handleSearch} class="flex flex-wrap items-center gap-2">
 			<div class="relative w-full sm:w-64">
@@ -222,7 +221,6 @@
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
 	{/if}
 
-	<!-- 批量操作栏 -->
 	{#if selectedIds.length > 0}
 		<div class="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
 			<span class="font-medium">已选 {selectedIds.length} 项</span>
@@ -238,8 +236,62 @@
 		</div>
 	{/if}
 
-	<!-- 数据表格 -->
-	<Card.Root>
+	<!-- 移动端卡片列表 -->
+	<div class="space-y-2.5 md:hidden">
+		{#if loading && items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">加载中...</Card.Content></Card.Root>
+		{:else if items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">暂无谱面集数据</Card.Content></Card.Root>
+		{:else}
+			{#each items as item (item.id)}
+				{@const sid = routeSetId(item)}
+				<Card.Root>
+					<Card.Content class="space-y-2.5 p-3.5">
+						<div class="flex items-start justify-between gap-2">
+							<div class="flex min-w-0 items-start gap-2.5">
+								<Checkbox
+									class="mt-0.5"
+									checked={selectedIds.includes(sid)}
+									onCheckedChange={(v) => toggleSelect(sid, Boolean(v))}
+								/>
+								<div class="min-w-0">
+									<a href="/beatmapsets/{sid}" class="block truncate text-sm font-medium hover:underline">
+										{item.title || '(无标题)'}
+									</a>
+									<div class="truncate text-xs text-muted-foreground">
+										{item.artist || '-'} · {item.creator || '-'}
+									</div>
+								</div>
+							</div>
+							<a href="/beatmapsets/{sid}" class="shrink-0 font-mono text-xs text-muted-foreground hover:underline">
+								#{sid}
+							</a>
+						</div>
+						<div class="flex flex-wrap items-center gap-1">
+							<Badge variant="outline" class="text-[10px]">{item.source}</Badge>
+							{#if item.disabled}
+								<Badge variant="destructive" class="text-[10px]">已禁用</Badge>
+							{:else if item.ready}
+								<Badge variant="default" class="text-[10px]">就绪</Badge>
+							{:else}
+								<Badge variant="secondary" class="text-[10px]">未就绪</Badge>
+							{/if}
+							{#if item.status}
+								<Badge variant={statusVariant(item.status)} class="text-[10px]">{item.status}</Badge>
+							{/if}
+						</div>
+						<div class="flex items-center justify-between text-xs text-muted-foreground">
+							<span>{item.stats.beatmap_count} 谱面 · {item.stats.file_count} 文件</span>
+							<span class="font-mono">{formatBytes(item.stats.total_size)}</span>
+						</div>
+					</Card.Content>
+				</Card.Root>
+			{/each}
+		{/if}
+	</div>
+
+	<!-- PC 端表格 -->
+	<Card.Root class="hidden md:block">
 		<div class="overflow-x-auto">
 			<Table.Root>
 				<Table.Header>
@@ -250,7 +302,7 @@
 								onCheckedChange={(v) => toggleAll(Boolean(v))}
 							/>
 						</Table.Head>
-						<Table.Head>ID</Table.Head>
+						<Table.Head>Set ID</Table.Head>
 						<Table.Head>谱面集</Table.Head>
 						<Table.Head>来源 / 状态</Table.Head>
 						<Table.Head class="text-right">谱面 / 文件</Table.Head>
@@ -273,23 +325,21 @@
 						</Table.Row>
 					{:else}
 						{#each items as item (item.id)}
+							{@const sid = routeSetId(item)}
 							<Table.Row>
 								<Table.Cell>
 									<Checkbox
-										checked={selectedIds.includes(item.id)}
-										onCheckedChange={(v) => toggleSelect(item.id, Boolean(v))}
+										checked={selectedIds.includes(sid)}
+										onCheckedChange={(v) => toggleSelect(sid, Boolean(v))}
 									/>
 								</Table.Cell>
 								<Table.Cell class="font-mono text-xs">
-									<a href="/beatmapsets/{item.id}" class="underline-offset-4 hover:underline">
-										#{item.id}
+									<a href="/beatmapsets/{sid}" class="underline-offset-4 hover:underline">
+										#{sid}
 									</a>
-									{#if item.official_set_id && item.official_set_id !== item.id}
-										<div class="text-muted-foreground">官方 {item.official_set_id}</div>
-									{/if}
 								</Table.Cell>
 								<Table.Cell class="max-w-xs">
-									<a href="/beatmapsets/{item.id}" class="block font-medium hover:underline">
+									<a href="/beatmapsets/{sid}" class="block font-medium hover:underline">
 										<div class="truncate">{item.title || '(无标题)'}</div>
 									</a>
 									<div class="truncate text-xs text-muted-foreground">
@@ -328,9 +378,8 @@
 		</div>
 	</Card.Root>
 
-	<!-- 分页 -->
 	{#if pagination}
-		<div class="flex items-center justify-between text-sm text-muted-foreground">
+		<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
 			<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
 			<div class="flex items-center gap-2">
 				<Button
@@ -362,7 +411,6 @@
 	{/if}
 </div>
 
-<!-- 主动缓存弹窗 -->
 <Dialog.Root bind:open={cacheDialogOpen}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
@@ -382,7 +430,6 @@
 	</Dialog.Content>
 </Dialog.Root>
 
-<!-- 上传 .osz 弹窗 -->
 <Dialog.Root bind:open={uploadDialogOpen}>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>

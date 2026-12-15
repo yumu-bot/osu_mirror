@@ -132,7 +132,51 @@
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
 	{/if}
 
-	<Card.Root>
+	<!-- 移动端卡片列表 -->
+	<div class="space-y-2.5 md:hidden">
+		{#if loading && items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">加载中...</Card.Content></Card.Root>
+		{:else if items.length === 0}
+			<Card.Root><Card.Content class="py-8 text-center text-sm text-muted-foreground">暂无任务记录</Card.Content></Card.Root>
+		{:else}
+			{#each items as job (job.id)}
+				<Card.Root>
+					<Card.Content class="space-y-2 p-3.5">
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<span class="font-mono text-xs text-muted-foreground">#{job.id}</span>
+								<span class="text-sm font-medium">{job.kind}</span>
+							</div>
+							<Badge variant={statusVariant(job.state)} class="text-[10px]">{job.state}</Badge>
+						</div>
+						<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+							<span>Set: {job.set_id ?? '-'} · 重试 {job.attempts}</span>
+							<span>{formatDateTime(job.created_at)}</span>
+						</div>
+						<div class="flex justify-end gap-1.5 pt-1">
+							<Button size="sm" variant="outline" onclick={() => openDetail(job.id)} class="h-7 gap-1 px-2 text-xs">
+								<Eye class="size-3.5" />
+								详情
+							</Button>
+							{#if job.state === 'queued' || job.state === 'running'}
+								<Button size="sm" variant="destructive" onclick={() => cancelJob(job.id)} class="h-7 px-2 text-xs">
+									取消
+								</Button>
+							{/if}
+							{#if job.state === 'failed' || job.state === 'cancelled'}
+								<Button size="sm" variant="secondary" onclick={() => retryJob(job.id)} class="h-7 px-2 text-xs">
+									重试
+								</Button>
+							{/if}
+						</div>
+					</Card.Content>
+				</Card.Root>
+			{/each}
+		{/if}
+	</div>
+
+	<!-- PC 端表格 -->
+	<Card.Root class="hidden md:block">
 		<div class="overflow-x-auto">
 			<Table.Root>
 				<Table.Header>
@@ -244,7 +288,7 @@
 						<div class="font-medium text-muted-foreground">关联托管文件 ({detail.managed_files.length})</div>
 						<div class="space-y-1">
 							{#each detail.managed_files as mf (mf.id)}
-								<div class="flex items-center justify-between rounded-md border px-2.5 py-1.5">
+								<div class="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5">
 									<span class="truncate font-mono">{mf.rel_path}</span>
 									<span class="shrink-0 text-muted-foreground">{mf.status} · {formatBytes(mf.size)}</span>
 								</div>
