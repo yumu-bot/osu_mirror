@@ -60,3 +60,4 @@ interval_seconds = 3600
 grace_seconds = 86400
 batch_size = 100
 staging_seconds = 86400
+reconcile_on_startup = false

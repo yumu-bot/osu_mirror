@@ -64,6 +64,7 @@ interval_seconds = 3600
 grace_seconds = 86400
 batch_size = 100
 staging_seconds = 86400
+reconcile_on_startup = false
 "#;
 
 const REQUIRED_FIELDS: &[&str] = &[
@@ -185,6 +186,8 @@ pub struct CleanupConfig {
     pub grace_seconds: u64,
     pub batch_size: i64,
     pub staging_seconds: u64,
+    #[serde(default)]
+    pub reconcile_on_startup: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

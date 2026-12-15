@@ -33,13 +33,15 @@ impl Jobs {
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) -> Result<(), JobsError> {
         self.mirror.db.settle_startup_reservations().await?;
         self.mirror.db.expire_jobs().await?;
-        self.mirror
-            .storage
-            .reconcile(
-                &self.mirror.db,
-                Duration::seconds(self.config.cleanup.staging_seconds as i64),
-            )
-            .await?;
+        if self.config.cleanup.reconcile_on_startup {
+            self.mirror
+                .storage
+                .reconcile(
+                    &self.mirror.db,
+                    Duration::seconds(self.config.cleanup.staging_seconds as i64),
+                )
+                .await?;
+        }
         let mut tasks = tokio::task::JoinSet::new();
         for index in 0..self.config.downloader.concurrency {
             let jobs = self.clone();
