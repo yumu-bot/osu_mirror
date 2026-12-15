@@ -2,6 +2,7 @@
 	import {
 		api,
 		beatmapBackgroundUrl,
+		beatmapVideoUrl,
 		beatmapAudioUrl,
 		beatmapOsuUrl,
 		beatmapFileUrl
@@ -12,7 +13,7 @@
 	import * as Tabs from '#lib/components/ui/tabs';
 	import { Button } from '#lib/components/ui/button';
 	import { Badge } from '#lib/components/ui/badge';
-	import { Download, Image, Music, FileText, FolderOpen } from '@lucide/svelte';
+	import { Download, Image, Video, Music, FileText, FolderOpen } from '@lucide/svelte';
 
 	type BeatmapListView = components['schemas']['BeatmapListView'];
 	type FileListView = components['schemas']['FileListView'];
@@ -51,6 +52,8 @@
 		// 默认选中有内容的 tab
 		if (beatmap.background_path) {
 			activeTab = 'background';
+		} else if (beatmap.video_path) {
+			activeTab = 'video';
 		} else if (beatmap.audio_path) {
 			activeTab = 'audio';
 		} else {
@@ -113,11 +116,17 @@
 			</Dialog.Header>
 
 			<Tabs.Root bind:value={activeTab} class="flex min-h-0 flex-1 flex-col">
-				<Tabs.List class="grid w-full shrink-0 grid-cols-4">
+				<Tabs.List class="grid w-full shrink-0 {beatmap.video_path ? 'grid-cols-5' : 'grid-cols-4'}">
 					<Tabs.Trigger value="background" class="gap-1.5 text-xs sm:text-sm">
 						<Image class="hidden size-3.5 sm:inline" />
 						背景图
 					</Tabs.Trigger>
+					{#if beatmap.video_path}
+						<Tabs.Trigger value="video" class="gap-1.5 text-xs sm:text-sm">
+							<Video class="hidden size-3.5 sm:inline" />
+							背景视频
+						</Tabs.Trigger>
+					{/if}
 					<Tabs.Trigger value="audio" class="gap-1.5 text-xs sm:text-sm">
 						<Music class="hidden size-3.5 sm:inline" />
 						音频
@@ -164,6 +173,36 @@
 						</div>
 					{/if}
 				</Tabs.Content>
+
+				{#if beatmap.video_path}
+					<!-- 背景视频 -->
+					<Tabs.Content value="video" class="mt-4 min-h-0 flex-1 overflow-y-auto">
+						<div class="space-y-3">
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+								<span class="truncate font-mono">{beatmap.video_path}</span>
+								<Button
+									size="sm"
+									variant="outline"
+									href={beatmapVideoUrl(beatmap.beatmap_id)}
+									target="_blank"
+									rel="noreferrer"
+									class="h-7 gap-1 px-2.5 text-xs"
+								>
+									<Download class="size-3" />
+									下载视频
+								</Button>
+							</div>
+							<div class="flex items-center justify-center overflow-hidden rounded-md border bg-muted/30">
+								<!-- svelte-ignore a11y_media_has_caption -->
+								<video
+									controls
+									src={beatmapVideoUrl(beatmap.beatmap_id)}
+									class="max-h-[55vh] w-full object-contain"
+								></video>
+							</div>
+						</div>
+					</Tabs.Content>
+				{/if}
 
 				<!-- 音频 -->
 				<Tabs.Content value="audio" class="mt-4 min-h-0 flex-1 overflow-y-auto">

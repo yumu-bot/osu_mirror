@@ -57,6 +57,15 @@
 		load();
 	}
 
+    function mapMode(m: number): string {
+        switch (m) {
+            case 1: return "taiko";
+            case 2: return "catch";
+            case 3: return "mania";
+            default: return "osu";
+        }
+    }
+
 	onMount(load);
 </script>
 
@@ -76,10 +85,10 @@
 				}}
 			>
 				<option value="">全部模式</option>
-				<option value="osu">osu!</option>
-				<option value="taiko">taiko</option>
-				<option value="fruits">catch</option>
-				<option value="mania">mania</option>
+				<option value="0">osu!</option>
+				<option value="1">taiko</option>
+				<option value="2">catch</option>
+				<option value="3">mania</option>
 			</select>
 			<Button type="submit" size="sm" variant="secondary">查询</Button>
 		</form>
@@ -114,7 +123,7 @@
 						</div>
 						<div class="flex items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1">
-								<Badge variant="outline" class="text-[10px]">{bm.mode}</Badge>
+								<Badge variant="outline" class="text-[10px]">{mapMode(bm.mode)}</Badge>
 								{#if bm.background_path}<Badge variant="secondary" class="text-[10px]">背景</Badge>{/if}
 								{#if bm.audio_path}<Badge variant="secondary" class="text-[10px]">音频</Badge>{/if}
 								{#if bm.video_path}<Badge variant="secondary" class="text-[10px]">视频</Badge>{/if}
@@ -172,7 +181,7 @@
 										#{sid} {bm.set_title || ''}
 									</a>
 								</Table.Cell>
-								<Table.Cell><Badge variant="outline">{bm.mode}</Badge></Table.Cell>
+								<Table.Cell><Badge variant="outline">{mapMode(bm.mode)}</Badge></Table.Cell>
 								<Table.Cell>
 									<div class="flex flex-wrap gap-1">
 										{#if bm.background_path}

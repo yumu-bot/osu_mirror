@@ -41,6 +41,10 @@ export function beatmapBackgroundUrl(beatmapId: number): string {
 	return `/api/beatmaps/${beatmapId}/background`;
 }
 
+export function beatmapVideoUrl(beatmapId: number): string {
+	return `/api/beatmaps/${beatmapId}/video`;
+}
+
 export function beatmapAudioUrl(beatmapId: number): string {
 	return `/api/beatmaps/${beatmapId}/audio`;
 }

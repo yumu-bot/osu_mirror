@@ -8,24 +8,64 @@ on:
 jobs:
   build:
     runs-on: self-hosted
+    outputs:
+      need_frontend: ${{ steps.detect.outputs.need_frontend }}
+      need_backend: ${{ steps.detect.outputs.need_backend }}
     steps:
-      - name: Set up repository
+      - name: Set up repository and detect changes
+        id: detect
         run: |
           cd ~/code/osu_mirror
+          OLD_SHA=$(git rev-parse HEAD)
           git fetch --all
           git reset --hard origin/master
-          git pull
           git lfs pull
 
-      - name: Build project
+          NEED_FRONTEND=false
+          NEED_BACKEND=false
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            NEED_FRONTEND=true
+            NEED_BACKEND=true
+          else
+            CHANGED=$(git diff --name-only "$OLD_SHA" HEAD)
+            echo "Changed files:"
+            echo "$CHANGED"
+
+            if echo "$CHANGED" | grep -qE '^frontend/'; then
+              NEED_FRONTEND=true
+              NEED_BACKEND=true
+            fi
+
+            if echo "$CHANGED" | grep -qE '^(src/|Cargo\.toml$|Cargo\.lock$)'; then
+              NEED_BACKEND=true
+            fi
+
+            if [ "$NEED_BACKEND" = "true" ] && [ ! -d dist ]; then
+              NEED_FRONTEND=true
+            fi
+          fi
+
+          echo "need_frontend=$NEED_FRONTEND" >> "$GITHUB_OUTPUT"
+          echo "need_backend=$NEED_BACKEND" >> "$GITHUB_OUTPUT"
+          echo "need_frontend=$NEED_FRONTEND, need_backend=$NEED_BACKEND"
+
+      - name: Build frontend
+        if: steps.detect.outputs.need_frontend == 'true'
         run: |
           cd ~/code/osu_mirror
-          just build
+          just release-frontend
+
+      - name: Build backend
+        if: steps.detect.outputs.need_backend == 'true'
+        run: |
+          cd ~/code/osu_mirror
+          just release-backend
 
   update:
     runs-on: self-hosted
     needs: build
-    if: needs.build.result == 'success'
+    if: needs.build.result == 'success' && needs.build.outputs.need_backend == 'true'
     steps:
       - name: Update
         run: |

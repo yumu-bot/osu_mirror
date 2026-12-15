@@ -8,10 +8,10 @@ release-frontend:
     bun install --frozen-lockfile
     bun run build
 
-release-backend: release-frontend
+release-backend:
     cargo b -r
 
-build: release-backend
+build: release-frontend release-backend
 
 lint:
     cargo clippy
