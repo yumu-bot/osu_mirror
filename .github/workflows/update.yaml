@@ -29,6 +29,6 @@ jobs:
     steps:
       - name: Update
         run: |
-          mv ~/mirror/OsuBeatmapDownloader ~/mirror/OsuBeatmapDownloader.bak
+          mv ~/mirror/OsuBeatmapDownloader ~/mirror/OsuBeatmapDownloader.bak || true
           mv ~/code/osu_mirror/target/release/OsuBeatmapDownloader ~/mirror/
           sudo systemctl restart mirror
