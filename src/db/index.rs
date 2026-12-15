@@ -571,7 +571,7 @@ impl Db {
     ) -> Result<Vec<BeatmapsetRow>, DbError> {
         let rows = sqlx::query_as::<_, BeatmapsetRow>(
             "SELECT * FROM beatmapsets s
-             WHERE s.update_enabled AND s.ready AND s.disabled_at IS NULL
+             WHERE (s.update_enabled OR s.source = 'upload') AND s.ready AND s.disabled_at IS NULL
                AND s.next_check_at IS NOT NULL AND s.next_check_at <= $1
                AND NOT EXISTS (
                    SELECT 1 FROM jobs j

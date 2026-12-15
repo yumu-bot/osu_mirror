@@ -24,11 +24,14 @@
 	let error = $state('');
 	let feedback = $state('');
 
-	let q = $state('');
+	let keyword = $state('');
 	let source = $state('');
+	let readyFilter = $state('');
 	let disabledFilter = $state('');
+	let statusFilter = $state('');
 	let pageNum = $state(1);
-	const pageSize = 20;
+	let pageSize = $state(20);
+	let jumpPageInput = $state('');
 
 	let selectedIds = $state<number[]>([]);
 	let batchLoading = $state(false);
@@ -60,10 +63,13 @@
 		loading = true;
 		error = '';
 		const query: Record<string, unknown> = { page: pageNum, page_size: pageSize };
-		if (q.trim()) query.q = q.trim();
+		if (keyword.trim()) query.keyword = keyword.trim();
 		if (source) query.source = source;
+		if (readyFilter === 'true') query.ready = true;
+		if (readyFilter === 'false') query.ready = false;
 		if (disabledFilter === 'true') query.disabled = true;
 		if (disabledFilter === 'false') query.disabled = false;
+		if (statusFilter) query.status = statusFilter;
 
 		const { data, error: err } = await api.GET('/api/admin/beatmapsets', {
 			params: { query: query as any }
@@ -76,6 +82,46 @@
 		items = data.items;
 		pagination = data.pagination;
 		selectedIds = [];
+	}
+
+	function handleJumpPage(e: SubmitEvent) {
+		e.preventDefault();
+		const maxPage = Math.max(1, pagination?.total_pages ?? 1);
+		const target = Number(jumpPageInput.trim());
+		if (!Number.isInteger(target) || target < 1 || target > maxPage) {
+			error = `请输入 1 到 ${maxPage} 之间的页码`;
+			return;
+		}
+		pageNum = target;
+		jumpPageInput = '';
+		load();
+	}
+
+	async function batchHardDelete() {
+		if (selectedIds.length === 0) return;
+		if (!confirm(`确认永久彻底删除选中的 ${selectedIds.length} 个谱面集？此操作不可逆！`)) return;
+		batchLoading = true;
+		error = '';
+		feedback = '';
+		const results = await Promise.allSettled(
+			selectedIds.map((id) =>
+				api.DELETE('/api/admin/beatmapsets/{id}', {
+					params: { path: { id }, query: { hard: true } }
+				})
+			)
+		);
+		batchLoading = false;
+		let succeeded = 0;
+		let failed = 0;
+		for (const r of results) {
+			if (r.status === 'fulfilled' && !r.value.error) {
+				succeeded += 1;
+			} else {
+				failed += 1;
+			}
+		}
+		feedback = `批量彻底删除完成：成功 ${succeeded}，失败 ${failed}`;
+		await load();
 	}
 
 	function handleSearch(e: SubmitEvent) {
@@ -185,9 +231,9 @@
 <div class="space-y-4">
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<form onsubmit={handleSearch} class="flex flex-wrap items-center gap-2">
-			<div class="relative w-full sm:w-64">
+			<div class="relative w-full sm:w-56">
 				<Search class="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-				<Input placeholder="搜索标题 / 艺术家 / 作者..." class="pl-8" bind:value={q} />
+				<Input placeholder="搜索标题 / 艺术家 / 作者..." class="pl-8" bind:value={keyword} />
 			</div>
 			<select
 				class="h-9 rounded-md border bg-background px-2.5 text-sm"
@@ -203,13 +249,42 @@
 			</select>
 			<select
 				class="h-9 rounded-md border bg-background px-2.5 text-sm"
+				bind:value={readyFilter}
+				onchange={() => {
+					pageNum = 1;
+					load();
+				}}
+			>
+				<option value="">全部就绪状态</option>
+				<option value="true">就绪</option>
+				<option value="false">未就绪</option>
+			</select>
+			<select
+				class="h-9 rounded-md border bg-background px-2.5 text-sm"
+				bind:value={statusFilter}
+				onchange={() => {
+					pageNum = 1;
+					load();
+				}}
+			>
+				<option value="">全部谱面状态</option>
+				<option value="ranked">Ranked</option>
+				<option value="approved">Approved</option>
+				<option value="qualified">Qualified</option>
+				<option value="loved">Loved</option>
+				<option value="pending">Pending</option>
+				<option value="wip">WIP</option>
+				<option value="graveyard">Graveyard</option>
+			</select>
+			<select
+				class="h-9 rounded-md border bg-background px-2.5 text-sm"
 				bind:value={disabledFilter}
 				onchange={() => {
 					pageNum = 1;
 					load();
 				}}
 			>
-				<option value="">全部状态</option>
+				<option value="">全部启用状态</option>
 				<option value="false">正常</option>
 				<option value="true">已禁用</option>
 			</select>
@@ -247,8 +322,11 @@
 			<Button size="sm" variant="outline" disabled={batchLoading} onclick={() => runBatch('restore')}>
 				批量恢复
 			</Button>
-			<Button size="sm" variant="destructive" disabled={batchLoading} onclick={() => runBatch('disable')}>
+			<Button size="sm" variant="outline" disabled={batchLoading} onclick={() => runBatch('disable')}>
 				批量禁用
+			</Button>
+			<Button size="sm" variant="destructive" disabled={batchLoading} onclick={batchHardDelete}>
+				批量彻底删除
 			</Button>
 		</div>
 	{/if}
@@ -396,9 +474,25 @@
 	</Card.Root>
 
 	{#if pagination}
-		<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-			<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
-			<div class="flex items-center gap-2">
+		<div class="flex flex-col gap-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+			<div class="flex flex-wrap items-center gap-2">
+				<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
+				<select
+					class="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
+					bind:value={pageSize}
+					onchange={() => {
+						pageNum = 1;
+						load();
+					}}
+				>
+					<option value={10}>10 条/页</option>
+					<option value={20}>20 条/页</option>
+					<option value={50}>50 条/页</option>
+					<option value={100}>100 条/页</option>
+				</select>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
 				<Button
 					size="sm"
 					variant="outline"
@@ -423,6 +517,19 @@
 					下一页
 					<ChevronRight class="size-4" />
 				</Button>
+				<form onsubmit={handleJumpPage} class="flex items-center gap-1.5">
+					<Input
+						type="number"
+						min={1}
+						max={Math.max(1, pagination.total_pages)}
+						placeholder="页码"
+						class="h-8 w-16 px-2 text-xs"
+						bind:value={jumpPageInput}
+					/>
+					<Button type="submit" size="sm" variant="secondary" class="h-8 px-2.5 text-xs" disabled={loading}>
+						跳转
+					</Button>
+				</form>
 			</div>
 		</div>
 	{/if}

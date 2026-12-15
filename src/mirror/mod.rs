@@ -108,22 +108,9 @@ impl Mirror {
         Err(MirrorError::Unavailable)
     }
 
-    pub async fn publish(
-        &self,
-        token: LeaseToken,
-        set: &BeatmapsetRow,
+    fn build_publish_entries(
         package: &ImportedPackage,
-        snapshot: &UpstreamSnapshot,
-        source: SetSource,
-        config: &SchedulerConfig,
-    ) -> Result<i64, MirrorError> {
-        if package.set_id as i64 != set.official_set_id || snapshot.set_id != package.set_id {
-            return Err(MirrorError::Invalid("set identity mismatch".into()));
-        }
-        match source {
-            SetSource::Official => upstream::validate_official(package, snapshot)?,
-            SetSource::Upload => upstream::validate_upload(package, snapshot)?,
-        }
+    ) -> Result<(Vec<PublishFile>, Vec<PublishBeatmap>), MirrorError> {
         let videos: HashSet<_> = package
             .beatmaps
             .iter()
@@ -188,6 +175,26 @@ impl Mirror {
                 })
             })
             .collect::<Result<Vec<_>, MirrorError>>()?;
+        Ok((files, beatmaps))
+    }
+
+    pub async fn publish(
+        &self,
+        token: LeaseToken,
+        set: &BeatmapsetRow,
+        package: &ImportedPackage,
+        snapshot: &UpstreamSnapshot,
+        source: SetSource,
+        config: &SchedulerConfig,
+    ) -> Result<i64, MirrorError> {
+        if package.set_id as i64 != set.official_set_id || snapshot.set_id != package.set_id {
+            return Err(MirrorError::Invalid("set identity mismatch".into()));
+        }
+        match source {
+            SetSource::Official => upstream::validate_official(package, snapshot)?,
+            SetSource::Upload => upstream::validate_upload(package, snapshot)?,
+        }
+        let (files, beatmaps) = Self::build_publish_entries(package)?;
         let generation = self
             .db
             .publish_set_index(
@@ -200,6 +207,45 @@ impl Mirror {
                     last_updated: Some(snapshot.last_updated),
                     next_check_at: upstream::next_check(snapshot, Utc::now(), config),
                     metadata: serde_json::to_value(snapshot)?,
+                    files,
+                    beatmaps,
+                },
+            )
+            .await?;
+        Ok(generation)
+    }
+
+    /// 离线归档本地上传的 .osz 包并立即置为就绪; 官方状态由后台 CheckUpdate 异步同步.
+    pub async fn publish_upload(
+        &self,
+        token: LeaseToken,
+        set: &BeatmapsetRow,
+        package: &ImportedPackage,
+    ) -> Result<i64, MirrorError> {
+        if package.set_id as i64 != set.official_set_id {
+            return Err(MirrorError::Invalid("set identity mismatch".into()));
+        }
+        let (files, beatmaps) = Self::build_publish_entries(package)?;
+        let title = package.beatmaps.iter().find_map(|m| m.title.as_deref());
+        let artist = package.beatmaps.iter().find_map(|m| m.artist.as_deref());
+        let creator = package.beatmaps.iter().find_map(|m| m.creator.as_deref());
+        let metadata = json!({
+            "title": title,
+            "artist": artist,
+            "creator": creator,
+        });
+        let generation = self
+            .db
+            .publish_set_index(
+                token,
+                &PublishSet {
+                    set_id: set.id,
+                    expected_generation: set.generation,
+                    source: SetSource::Upload,
+                    status: "pending".into(),
+                    last_updated: None,
+                    next_check_at: Some(Utc::now()),
+                    metadata,
                     files,
                     beatmaps,
                 },

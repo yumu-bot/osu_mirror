@@ -433,6 +433,22 @@ impl Jobs {
                 return Ok(serde_json::json!({"ready":false,"skipped":"upload update disabled"}));
             }
         }
+        if let Some(relative) = payload.upload_path {
+            // 本地上传先离线解包归档并置为就绪, 官方状态由后台 CheckUpdate 异步同步.
+            let retention = Duration::seconds(self.config.cleanup.staging_seconds as i64);
+            let package = self.mirror.storage.path(&relative)?;
+            let imported = self
+                .mirror
+                .storage
+                .import_package(&self.mirror.db, job.token, package, official_id, retention)
+                .await?;
+            let generation = self
+                .mirror
+                .publish_upload(job.token, &set, &imported)
+                .await?;
+            tracing::info!(generation, "upload set published");
+            return Ok(serde_json::json!({"generation":generation}));
+        }
         let suffix = format!("pre:{}", job.row.attempts);
         // 管理员豁免只作用于本次检查的首次尝试, 重试按普通后台请求计数.
         let admin_exempt =
@@ -459,7 +475,7 @@ impl Jobs {
                         &self.config.scheduler,
                     ),
                     upstream_state: None,
-                    metadata: None,
+                    metadata: Some(serde_json::to_value(&upstream)?),
                 },
             )
             .await?;
@@ -493,38 +509,29 @@ impl Jobs {
             }
         }
         let retention = Duration::seconds(self.config.cleanup.staging_seconds as i64);
-        let (package, source) = if let Some(relative) = payload.upload_path {
-            (self.mirror.storage.path(&relative)?, SetSource::Upload)
-        } else {
-            (self.download(job, &set, stop).await?, SetSource::Official)
-        };
+        let package = self.download(job, &set, stop).await?;
         let imported = self
             .mirror
             .storage
             .import_package(&self.mirror.db, job.token, package, official_id, retention)
             .await?;
-        let final_upstream = if source == SetSource::Official {
-            let after = self
-                .query_set(job, &format!("post:{}", job.row.attempts), false, stop)
-                .await?;
-            if upstream::content_changed(&upstream, &after) {
-                return Err(JobsError::Invalid(
-                    "upstream changed while downloading".into(),
-                ));
-            }
-            upstream::validate_official(&imported, &after)?;
-            after
-        } else {
-            upstream
-        };
+        let after = self
+            .query_set(job, &format!("post:{}", job.row.attempts), false, stop)
+            .await?;
+        if upstream::content_changed(&upstream, &after) {
+            return Err(JobsError::Invalid(
+                "upstream changed while downloading".into(),
+            ));
+        }
+        upstream::validate_official(&imported, &after)?;
         let generation = self
             .mirror
             .publish(
                 job.token,
                 &set,
                 &imported,
-                &final_upstream,
-                source,
+                &after,
+                SetSource::Official,
                 &self.config.scheduler,
             )
             .await?;

@@ -226,6 +226,9 @@ fn parse_osu(
         video: None,
         mode: 0,
         difficulty: String::new(),
+        title: None,
+        artist: None,
+        creator: None,
     };
     let mut section = "";
     for raw in text.lines() {
@@ -269,6 +272,9 @@ fn parse_osu(
                         .map_err(|_| StorageError::Invalid("invalid beatmapset id".into()))?
                 }
                 ("[Metadata]", "Version") => map.difficulty = value.into(),
+                ("[Metadata]", "Title") if !value.is_empty() => map.title = Some(value.into()),
+                ("[Metadata]", "Artist") if !value.is_empty() => map.artist = Some(value.into()),
+                ("[Metadata]", "Creator") if !value.is_empty() => map.creator = Some(value.into()),
                 ("[General]", "AudioFilename") => map.audio = Some(resource(value, path)?),
                 ("[General]", "Mode") => {
                     map.mode = value

@@ -22,6 +22,12 @@ pub struct ParsedBeatmap {
     pub video: Option<String>,
     pub mode: u8,
     pub difficulty: String,
+     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
