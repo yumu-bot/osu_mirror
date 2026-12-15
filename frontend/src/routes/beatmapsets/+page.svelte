@@ -38,8 +38,19 @@
 	let cacheLoading = $state(false);
 
 	let uploadDialogOpen = $state(false);
+	let uploadSetId = $state('');
 	let uploadFiles = $state<FileList | null>(null);
 	let uploadLoading = $state(false);
+
+	function handleUploadFileChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file || uploadSetId.trim() !== '') return;
+		const match = file.name.match(/^(\d+)/);
+		if (match) {
+			uploadSetId = match[1];
+		}
+	}
 
 	function routeSetId(item: BeatmapsetSummary): number {
 		return item.official_set_id ?? item.id;
@@ -130,6 +141,11 @@
 
 	async function handleUploadSubmit(e: SubmitEvent) {
 		e.preventDefault();
+		const setId = Number(uploadSetId.trim());
+		if (!Number.isInteger(setId) || setId <= 0) {
+			error = '请输入有效的 Beatmapset ID';
+			return;
+		}
 		const file = uploadFiles?.[0];
 		if (!file) {
 			error = '请选择一个 .osz 文件';
@@ -138,7 +154,7 @@
 		uploadLoading = true;
 		error = '';
 		try {
-			const res = await fetch('/api/admin/uploads', {
+			const res = await fetch(`/api/admin/uploads?set_id=${encodeURIComponent(setId)}`, {
 				method: 'POST',
 				headers: {
 					Authorization: `Bearer ${auth.token}`,
@@ -151,8 +167,9 @@
 				error = formatApiError(body, `上传失败 (${res.status})`);
 			} else {
 				uploadDialogOpen = false;
+				uploadSetId = '';
 				uploadFiles = null;
-				feedback = `上传成功，导入任务 #${body.job_id ?? ''}，谱面集 #${body.set_id ?? ''}`;
+				feedback = `上传成功，导入任务 #${body.job_id ?? ''}，谱面集 #${body.set_id ?? setId}`;
 				await load();
 			}
 		} catch (e) {
@@ -439,7 +456,16 @@
 		<form onsubmit={handleUploadSubmit} class="space-y-4">
 			<div class="space-y-2">
 				<Label for="osz-file">.osz 文件</Label>
-				<Input id="osz-file" type="file" accept=".osz" bind:files={uploadFiles} />
+				<Input id="osz-file" type="file" accept=".osz" bind:files={uploadFiles} onchange={handleUploadFileChange} />
+			</div>
+			<div class="space-y-2">
+				<Label for="upload-set-id">Beatmapset ID</Label>
+				<Input
+					id="upload-set-id"
+					type="number"
+					placeholder="选择文件后自动提取，也可手动填写"
+					bind:value={uploadSetId}
+				/>
 			</div>
 			<Dialog.Footer>
 				<Button type="button" variant="outline" onclick={() => (uploadDialogOpen = false)}>取消</Button>
