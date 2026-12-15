@@ -45,13 +45,29 @@ impl Jobs {
             let jobs = self.clone();
             let stop = shutdown.child_token();
             tasks.spawn(async move {
-                jobs.worker_loop(format!("worker-{index}"), stop, false)
+                jobs.worker_loop(format!("worker-{index}"), stop, worker::WorkerMode::General)
                     .await
+            });
+        }
+        let import_workers = self.config.downloader.concurrency.max(2);
+        for index in 0..import_workers {
+            let jobs = self.clone();
+            let stop = shutdown.child_token();
+            tasks.spawn(async move {
+                jobs.worker_loop(
+                    format!("import-worker-{index}"),
+                    stop,
+                    worker::WorkerMode::Import,
+                )
+                .await
             });
         }
         let jobs = self.clone();
         let stop = shutdown.child_token();
-        tasks.spawn(async move { jobs.worker_loop("admin-worker".into(), stop, true).await });
+        tasks.spawn(async move {
+            jobs.worker_loop("admin-worker".into(), stop, worker::WorkerMode::Admin)
+                .await
+        });
         for _ in 0..self.config.osu_api.concurrency {
             let jobs = self.clone();
             let stop = shutdown.child_token();

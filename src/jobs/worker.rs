@@ -19,16 +19,23 @@ use crate::{
     mirror::{error::MirrorError, model::UpstreamSnapshot, upstream},
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum WorkerMode {
+    General,
+    Admin,
+    Import,
+}
+
 impl Jobs {
     pub(super) async fn worker_loop(
         &self,
         name: String,
         stop: CancellationToken,
-        admin_only: bool,
+        mode: WorkerMode,
     ) -> Result<(), JobsError> {
         loop {
             match self
-                .worker_loop_inner(name.clone(), stop.clone(), admin_only)
+                .worker_loop_inner(name.clone(), stop.clone(), mode)
                 .await
             {
                 Err(JobsError::Db(DbError::LeaseLost { .. })) => continue,
@@ -41,30 +48,38 @@ impl Jobs {
         &self,
         name: String,
         stop: CancellationToken,
-        admin_only: bool,
+        mode: WorkerMode,
     ) -> Result<(), JobsError> {
         let lease_duration = Duration::seconds(self.config.scheduler.lease_seconds as i64);
         loop {
             if stop.is_cancelled() {
                 return Ok(());
             }
-            let kinds = [
-                JobKind::PrepareSet,
-                JobKind::CheckUpdate,
-                JobKind::Import,
-                JobKind::Cleanup,
-                JobKind::ResolveBeatmap,
-            ];
-            let job = if admin_only {
-                self.mirror
-                    .db
-                    .claim_next_admin_job(&[JobKind::CheckUpdate], &name, lease_duration)
-                    .await?
-            } else {
-                self.mirror
-                    .db
-                    .claim_next_job(&kinds, &name, lease_duration)
-                    .await?
+            let job = match mode {
+                WorkerMode::Admin => {
+                    self.mirror
+                        .db
+                        .claim_next_admin_job(&[JobKind::CheckUpdate], &name, lease_duration)
+                        .await?
+                }
+                WorkerMode::Import => {
+                    self.mirror
+                        .db
+                        .claim_next_job(&[JobKind::Import], &name, lease_duration)
+                        .await?
+                }
+                WorkerMode::General => {
+                    let kinds = [
+                        JobKind::PrepareSet,
+                        JobKind::CheckUpdate,
+                        JobKind::Cleanup,
+                        JobKind::ResolveBeatmap,
+                    ];
+                    self.mirror
+                        .db
+                        .claim_next_job(&kinds, &name, lease_duration)
+                        .await?
+                }
             };
             let Some(job) = job else {
                 tokio::select! {_ = stop.cancelled() => return Ok(()), _ = tokio::time::sleep(StdDuration::from_secs(self.config.scheduler.poll_seconds)) => {}}
