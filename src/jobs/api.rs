@@ -196,10 +196,10 @@ impl Jobs {
                         for map in &maps {
                             grouped.entry(map.mapset_id).or_default().push(map);
                         }
-                        for (q, _) in &batch {
+                        for (q, ids) in &batch {
                             let finish = match query_official_set_id(q) {
                                 Some(set_id) => match grouped.get(&set_id) {
-                                    Some(set_maps) if !set_maps.is_empty() => {
+                                    Some(set_maps) if set_maps.len() == ids.len() => {
                                         let fallback_updated = q
                                             .metadata
                                             .get("last_updated")
@@ -233,12 +233,16 @@ impl Jobs {
                                             },
                                         }
                                     }
-                                    _ => ApiQueryFinish::Missing {
-                                        until: Utc::now()
-                                            + Duration::seconds(
-                                                self.config.osu_api.not_found_seconds as i64,
-                                            ),
-                                    },
+                                    _ => {
+                                        // 难度被移除不代表整个谱面集不存在.
+                                        tracing::info!(
+                                            set_id,
+                                            query_id = q.id,
+                                            "incomplete batch result; retrying by set id"
+                                        );
+                                        self.mirror.db.retry_as_set_lookup(q.id, q.fencing).await?;
+                                        continue;
+                                    }
                                 },
                                 None => ApiQueryFinish::Failed {
                                     error: "invalid set query".into(),
@@ -435,6 +439,7 @@ impl Jobs {
                 spec.beatmap_id = job.row.metadata.get("beatmap_id").and_then(|v| v.as_i64());
                 spec.metadata = job.row.metadata.clone();
                 if kind == ApiQueryKind::SetLookup
+                    && suffix.starts_with("pre:")
                     && job.row.kind == JobKind::CheckUpdate
                     && let Some(set_id) = job.row.beatmapset_id
                 {

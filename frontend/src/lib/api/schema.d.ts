@@ -519,6 +519,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/jobs/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["batch_jobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/jobs/{id}": {
         parameters: {
             query?: never;
@@ -1242,6 +1258,8 @@ export interface components {
             next_check_at?: string | null;
             /** Format: int64 */
             official_set_id: number;
+            incomplete: boolean;
+            checksum_failed?: boolean | null;
             ready: boolean;
             source: string;
             stats: components["schemas"]["SetStats"];
@@ -1261,6 +1279,8 @@ export interface components {
             id: number;
             /** Format: date-time */
             last_updated?: string | null;
+            incomplete: boolean;
+            checksum_failed?: boolean | null;
             ready: boolean;
             source: string;
             status: string;
@@ -1311,6 +1331,8 @@ export interface components {
             next_check_at?: string | null;
             /** Format: int64 */
             official_set_id: number;
+            incomplete: boolean;
+            checksum_failed?: boolean | null;
             ready: boolean;
             source: string;
             stats: components["schemas"]["SetStats"];
@@ -1628,6 +1650,27 @@ export interface components {
             /** Format: int64 */
             job_id: number;
             state: string;
+        };
+        JobBatchAction: "retry" | "cleanup";
+        JobBatchRequest: {
+            action: components["schemas"]["JobBatchAction"];
+            /** Format: date-time */
+            as_of: string;
+            cursor?: number | null;
+            from?: string | null;
+            kind?: string | null;
+            preview: boolean;
+            set_id?: number | null;
+            state: string;
+            to?: string | null;
+        };
+        JobBatchResult: {
+            failed: number;
+            files: number;
+            matched: number;
+            next_cursor?: number | null;
+            processed: number;
+            skipped: number;
         };
         JobHistoryDetail: {
             job: components["schemas"]["JobHistoryItem"];
@@ -3436,6 +3479,31 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+        };
+    };
+    batch_jobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobBatchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBatchResult"];
+                };
+            };
+            400: operations["list_jobs"]["responses"][400];
+            401: operations["list_jobs"]["responses"][401];
         };
     };
     get_job: {

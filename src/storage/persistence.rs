@@ -11,6 +11,7 @@ use super::{
 };
 use crate::db::{
     BlobDigest, BlobRefKind, BlobStatus, BlockedRefs, Db, LeaseToken, ManagedCategory,
+    ManagedFileRow, ManagedStatus,
 };
 
 impl Storage {
@@ -40,6 +41,45 @@ impl Storage {
         Ok((row.id, path))
     }
 
+    pub async fn remove_managed(&self, db: &Db, file: &ManagedFileRow) -> Result<(), StorageError> {
+        if file.status != ManagedStatus::Deleting || !file.rel_path.starts_with("staging/") {
+            return Err(StorageError::Invalid("invalid staging deletion".into()));
+        }
+        self.remove_file(&file.rel_path).await?;
+        db.mark_managed_deleted(file.id).await?;
+        Ok(())
+    }
+
+    pub async fn cleanup_attempt(&self, db: &Db, token: LeaseToken) {
+        let files = match db.claim_attempt_files(token).await {
+            Ok(files) => files,
+            Err(error) => {
+                tracing::warn!(job_id = token.job_id, %error, "staging cleanup deferred");
+                return;
+            }
+        };
+        if files.is_empty() {
+            return;
+        }
+        for file in files {
+            if let Err(error) = self.remove_managed(db, &file).await {
+                tracing::warn!(
+                    file_id = file.id,
+                    error = error.error_code(),
+                    "staging deletion deferred"
+                );
+            }
+        }
+        let job = self.root().join("staging").join(token.job_id.to_string());
+        let attempt = job.join(token.fencing.to_string());
+        let extract = attempt.join("extract");
+        if self.ensure_safe(&extract).await.is_ok() {
+            for directory in [extract, attempt, job] {
+                let _ = tokio::fs::remove_dir(directory).await;
+            }
+        }
+    }
+
     pub async fn import_package(
         &self,
         db: &Db,
@@ -49,6 +89,7 @@ impl Storage {
         retention: Duration,
     ) -> Result<ImportedPackage, StorageError> {
         let files = self.inspect(package.clone(), set_id).await?;
+        self.require_space(files.iter().map(|(_, size)| *size).sum())?;
         let directory = self.path(&format!(
             "staging/{}/{}/extract",
             token.job_id, token.fencing
@@ -68,16 +109,7 @@ impl Storage {
             records.push(id);
         }
         tokio::fs::create_dir_all(&directory).await?;
-        let imported = match self.extract(package, directory.clone(), set_id).await {
-            Ok(imported) => imported,
-            Err(error) => {
-                for id in records {
-                    db.mark_managed_error(id, "package extraction failed")
-                        .await?;
-                }
-                return Err(error);
-            }
-        };
+        let imported = self.extract(package, directory.clone(), set_id).await?;
         for (index, file) in imported.files.iter().enumerate() {
             let size = i64::try_from(file.size).map_err(|_| StorageError::Overflow)?;
             db.mark_managed_present(records[index], size).await?;
@@ -185,7 +217,11 @@ impl Storage {
         db: &Db,
         grace: Duration,
         limit: i64,
+        stop: &tokio_util::sync::CancellationToken,
     ) -> Result<CleanupReport, StorageError> {
+        if stop.is_cancelled() {
+            return Err(StorageError::Cancelled);
+        }
         db.refresh_unreferenced_marks().await?;
         let (mut candidates, recover_blocked) = db.recover_deletions(limit).await?;
         let (claimed, claim_blocked) = db
@@ -202,6 +238,9 @@ impl Storage {
             ..CleanupReport::default()
         };
         for blob in candidates {
+            if stop.is_cancelled() {
+                return Err(StorageError::Cancelled);
+            }
             let relative = Self::blob_relative(&blob.hash)?;
             let Some(guard) = db.lock_blob_deletion(&blob.hash).await? else {
                 continue;
@@ -219,6 +258,9 @@ impl Storage {
             }
         }
         for file in db.claim_expired_managed(limit).await? {
+            if stop.is_cancelled() {
+                return Err(StorageError::Cancelled);
+            }
             match self.remove_file(&file.rel_path).await {
                 Ok(size) => {
                     db.mark_managed_deleted(file.id).await?;
@@ -239,15 +281,39 @@ impl Storage {
         Ok(report)
     }
 
-    pub async fn reconcile(&self, db: &Db, retention: Duration) -> Result<u64, StorageError> {
+    pub async fn reconcile(
+        &self,
+        db: &Db,
+        retention: Duration,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<u64, StorageError> {
         let mut directories = vec![self.root().join("blobs"), self.root().join("staging")];
         let mut scanned = 0;
         while let Some(directory) = directories.pop() {
+            if stop.is_cancelled() {
+                return Err(StorageError::Cancelled);
+            }
             self.ensure_safe(&directory).await?;
-            let mut entries = tokio::fs::read_dir(directory).await?;
+            let mut entries = match tokio::fs::read_dir(&directory).await {
+                Ok(entries) => entries,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && directory.starts_with(self.root().join("staging")) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             while let Some(entry) = entries.next_entry().await? {
-                let metadata = entry.metadata().await?;
-                if entry.file_type().await?.is_symlink() {
+                if stop.is_cancelled() {
+                    return Err(StorageError::Cancelled);
+                }
+                let metadata = match entry.metadata().await {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if metadata.file_type().is_symlink() {
                     return Err(StorageError::Invalid(
                         "symlink encountered during reconciliation".into(),
                     ));
@@ -281,7 +347,9 @@ impl Storage {
                         continue;
                     }
                 }
-                if db.get_managed_by_path(&relative).await?.is_none() {
+                if db.get_managed_by_path(&relative).await?.is_none()
+                    && tokio::fs::try_exists(entry.path()).await?
+                {
                     db.register_orphan(&relative, size, Utc::now() + retention)
                         .await?;
                 }
@@ -298,11 +366,17 @@ impl Storage {
         let mut resume = String::new();
         let mut after = String::new();
         loop {
+            if stop.is_cancelled() {
+                return Err(StorageError::Cancelled);
+            }
             let rows = db.list_blobs_after(&after, 1000).await?;
             if rows.is_empty() {
                 break;
             }
             for blob in &rows {
+                if stop.is_cancelled() {
+                    return Err(StorageError::Cancelled);
+                }
                 if blob.status == BlobStatus::Present {
                     let path = self.blob_path(&blob.hash)?;
                     self.ensure_safe(&path).await?;
@@ -352,11 +426,17 @@ impl Storage {
         *self.verify_after.lock().unwrap_or_else(|e| e.into_inner()) = resume;
         let mut after = 0;
         loop {
+            if stop.is_cancelled() {
+                return Err(StorageError::Cancelled);
+            }
             let rows = db.list_managed_after(after, 1000).await?;
             if rows.is_empty() {
                 break;
             }
             for file in &rows {
+                if stop.is_cancelled() {
+                    return Err(StorageError::Cancelled);
+                }
                 if file.status == crate::db::ManagedStatus::Deleted
                     || (file.status == crate::db::ManagedStatus::Planned
                         && file.expires_at.is_none_or(|until| until > Utc::now()))

@@ -156,22 +156,22 @@ pub(super) fn extract(
         .iter()
         .map(|file| (file.path.to_lowercase(), file.path.as_str()))
         .collect();
+    let mut missing_resources = false;
     for map in &mut beatmaps {
         if !ids.insert(map.id) {
             return Err(StorageError::Invalid("duplicate beatmap id".into()));
         }
-        for resource in [&mut map.audio, &mut map.background, &mut map.video]
-            .into_iter()
-            .flatten()
-        {
-            *resource = names
-                .get(&resource.to_lowercase())
-                .ok_or_else(|| StorageError::Invalid("missing referenced resource".into()))?
-                .to_string();
+        missing_resources |= map.audio.is_none();
+        for resource in [&mut map.audio, &mut map.background, &mut map.video] {
+            if let Some(path) = resource {
+                *resource = names.get(&path.to_lowercase()).map(|name| name.to_string());
+                missing_resources |= resource.is_none();
+            }
         }
     }
     Ok(ImportedPackage {
         set_id,
+        missing_resources,
         files,
         beatmaps,
     })
@@ -275,7 +275,9 @@ fn parse_osu(
                 ("[Metadata]", "Title") if !value.is_empty() => map.title = Some(value.into()),
                 ("[Metadata]", "Artist") if !value.is_empty() => map.artist = Some(value.into()),
                 ("[Metadata]", "Creator") if !value.is_empty() => map.creator = Some(value.into()),
-                ("[General]", "AudioFilename") => map.audio = Some(resource(value, path)?),
+                ("[General]", "AudioFilename") if !value.trim_matches('"').is_empty() => {
+                    map.audio = Some(resource(value, path)?)
+                }
                 ("[General]", "Mode") => {
                     map.mode = value
                         .parse()
@@ -285,10 +287,8 @@ fn parse_osu(
             }
         }
     }
-    if map.id == 0 || map.set_id != expected_set || map.mode > 3 || map.audio.is_none() {
-        return Err(StorageError::Invalid(
-            "invalid beatmap identity or audio".into(),
-        ));
+    if map.id == 0 || map.set_id != expected_set || map.mode > 3 {
+        return Err(StorageError::Invalid("invalid beatmap identity".into()));
     }
     Ok(map)
 }

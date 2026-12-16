@@ -9,10 +9,11 @@
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
 	import { Badge } from '#lib/components/ui/badge';
-	import { RefreshCw, RotateCcw, XCircle, Eye } from '@lucide/svelte';
+	import { RefreshCw, RotateCcw, XCircle, Eye, Trash2 } from '@lucide/svelte';
 
 	type JobHistoryItem = components['schemas']['JobHistoryItem'];
 	type JobHistoryDetail = components['schemas']['JobHistoryDetail'];
+	type JobBatchRequest = components['schemas']['JobBatchRequest'];
 
 	let items = $state<JobHistoryItem[]>([]);
 	let nextCursor = $state<number | null>(null);
@@ -24,33 +25,109 @@
 	let kindFilter = $state('');
 	let stateFilter = $state('');
 	let setIdFilter = $state('');
+	let fromFilter = $state('');
+	let toFilter = $state('');
+	let filters = $derived({
+		kind: kindFilter.trim() || undefined,
+		state: stateFilter || undefined,
+		set_id: setIdFilter.trim() ? Number(setIdFilter.trim()) : undefined,
+		from: fromFilter ? new Date(fromFilter).toISOString() : undefined,
+		to: toFilter ? new Date(toFilter).toISOString() : undefined
+	});
+	let applied = $state<typeof filters>();
+	let dirty = $derived(
+		!applied || applied.kind !== filters.kind ||
+		applied.state !== filters.state || applied.set_id !== filters.set_id ||
+		applied.from !== filters.from || applied.to !== filters.to
+	);
+	let batchBusy = $state(false);
+	let confirmOpen = $state(false);
+	let batch = $state<JobBatchRequest>();
+	let matched = $state(0);
 
 	let detailOpen = $state(false);
 	let detail = $state<JobHistoryDetail | null>(null);
 	let detailLoading = $state(false);
 
 	async function load(cursor?: number) {
-		loading = true;
-		error = '';
-		const query: Record<string, unknown> = { limit: 30 };
-		if (cursor) query.cursor = cursor;
-		if (kindFilter.trim()) query.kind = kindFilter.trim();
-		if (stateFilter) query.state = stateFilter;
-		if (setIdFilter.trim() && Number.isInteger(Number(setIdFilter.trim()))) {
-			query.set_id = Number(setIdFilter.trim());
-		}
-
-		const { data, error: err } = await api.GET('/api/admin/jobs', {
-			params: { query: query as any }
-		});
-		loading = false;
-		if (err || !data) {
-			error = formatApiError(err, '加载任务列表失败');
+		if (filters.from && filters.to && filters.from >= filters.to) {
+			error = '开始时间必须早于结束时间';
 			return;
 		}
-		items = cursor ? [...items, ...data.items] : data.items;
-		nextCursor = data.pagination.next_cursor ?? null;
-		hasMore = data.pagination.has_more;
+		if (filters.set_id !== undefined && (!Number.isSafeInteger(filters.set_id) || filters.set_id <= 0)) {
+			error = 'Set ID 必须是正整数';
+			return;
+		}
+		loading = true;
+		error = '';
+		const query = { ...filters, limit: 30, cursor };
+		try {
+			const { data, error: err } = await api.GET('/api/admin/jobs', { params: { query } });
+			if (!data) throw err;
+			applied = query;
+			items = cursor ? [...items, ...data.items] : data.items;
+			nextCursor = data.pagination.next_cursor ?? null;
+			hasMore = data.pagination.has_more;
+		} catch (err) {
+			error = formatApiError(err, '加载任务列表失败');
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function previewBatch(action: JobBatchRequest['action']) {
+		if (dirty || filters.state !== 'failed' || batchBusy) return;
+		batchBusy = true;
+		feedback = error = '';
+		const body: JobBatchRequest = {
+			...filters, state: 'failed', action, preview: true, as_of: new Date().toISOString()
+		};
+		try {
+			const { data, error: err } = await api.POST('/api/admin/jobs/batch', { body });
+			if (!data) throw err;
+			matched = data.matched;
+			if (!matched) {
+				feedback = '没有匹配的失败任务';
+				return;
+			}
+			batch = body;
+			confirmOpen = true;
+		} catch (err) {
+			error = formatApiError(err, '预览失败');
+		} finally {
+			batchBusy = false;
+		}
+	}
+
+	async function runBatch() {
+		if (!batch || batchBusy) return;
+		const body = { ...batch, preview: false };
+		confirmOpen = false;
+		batchBusy = true;
+		let processed = 0, skipped = 0, failed = 0, files = 0;
+		feedback = `正在处理 0/${matched}`;
+		try {
+			do {
+				const { data, error: err } = await api.POST('/api/admin/jobs/batch', { body });
+				if (!data) throw err;
+				processed += data.processed;
+				skipped += data.skipped;
+				failed += data.failed;
+				files += data.files;
+				body.cursor = data.next_cursor;
+				const result = body.action === 'retry'
+					? `已提交重试 ${processed}`
+					: `已清理 ${processed} 个任务, 删除 ${files} 个文件`;
+				feedback = `${result}, 跳过 ${skipped}, 失败 ${failed}`;
+				if (body.cursor) feedback += ` (处理中 ${processed + skipped + failed}/${matched})`;
+			} while (body.cursor);
+			await load();
+		} catch (err) {
+			feedback = `已确认处理 ${processed}, 跳过 ${skipped}, 失败 ${failed}, 删除文件 ${files}`;
+			error = `批量操作中断, 请核对最后一批结果. ${formatApiError(err)}`;
+		} finally {
+			batchBusy = false;
+		}
 	}
 
 	async function openDetail(id: number) {
@@ -101,15 +178,18 @@
 	onMount(() => load());
 </script>
 
-<div class="space-y-4">
+<fieldset class="min-w-0 space-y-4" disabled={batchBusy}>
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<form onsubmit={handleSearch} class="flex flex-wrap items-center gap-2">
 			<Input placeholder="Set ID" class="w-28" bind:value={setIdFilter} />
 			<Input placeholder="任务类型 (kind)" class="w-40" bind:value={kindFilter} />
 			<select
 				class="h-9 rounded-md border bg-background px-2.5 text-sm"
-				bind:value={stateFilter}
-				onchange={() => load()}
+				value={stateFilter}
+				onchange={(event) => {
+					stateFilter = event.currentTarget.value;
+					load();
+				}}
 			>
 				<option value="">全部状态</option>
 				<option value="queued">排队中</option>
@@ -118,15 +198,33 @@
 				<option value="failed">失败</option>
 				<option value="cancelled">已取消</option>
 			</select>
+			<label class="flex flex-wrap items-center gap-2 text-sm">
+				创建开始
+				<Input type="datetime-local" class="w-52" bind:value={fromFilter} />
+			</label>
+			<label class="flex flex-wrap items-center gap-2 text-sm">
+				创建结束 (不含)
+				<Input type="datetime-local" class="w-52" bind:value={toFilter} />
+			</label>
 			<Button type="submit" size="sm" variant="secondary">查询</Button>
 		</form>
-		<Button size="sm" variant="ghost" onclick={() => load()} disabled={loading}>
-			<RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" />
-		</Button>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if stateFilter === 'failed'}
+				<Button size="sm" variant="outline" disabled={loading || dirty} onclick={() => previewBatch('retry')}>
+					<RotateCcw class="size-4" />批量重试
+				</Button>
+				<Button size="sm" variant="outline" disabled={loading || dirty} onclick={() => previewBatch('cleanup')}>
+					<Trash2 class="size-4" />批量清理暂存文件
+				</Button>
+			{/if}
+			<Button size="sm" variant="ghost" onclick={() => load()} disabled={loading} title="刷新">
+				<RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" />
+			</Button>
+		</div>
 	</div>
 
 	{#if feedback}
-		<div class="rounded-md border bg-muted/50 px-3 py-2 text-sm">{feedback}</div>
+		<div role="status" class="rounded-md border bg-muted/50 px-3 py-2 text-sm">{feedback}</div>
 	{/if}
 	{#if error}
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
@@ -241,12 +339,39 @@
 
 	{#if hasMore && nextCursor}
 		<div class="flex justify-center">
-			<Button variant="outline" size="sm" disabled={loading} onclick={() => load(nextCursor ?? undefined)}>
+			<Button variant="outline" size="sm" disabled={loading || dirty} onclick={() => load(nextCursor ?? undefined)}>
 				加载更多
 			</Button>
 		</div>
 	{/if}
-</div>
+</fieldset>
+
+<Dialog.Root bind:open={confirmOpen}>
+	<Dialog.Content>
+		{#if batch}
+			{@const cleanup = batch.action === 'cleanup'}
+			<Dialog.Header>
+				<Dialog.Title>{cleanup ? '清理失败任务的暂存文件' : '重试失败任务'}</Dialog.Title>
+				<Dialog.Description>
+					{batch.kind ?? '全部类型'}, {batch.set_id ? `Set ID ${batch.set_id}` : '全部谱面集'}.
+					创建时间: {batch.from ? formatDateTime(batch.from) : '不限'} 至 {batch.to ? `${formatDateTime(batch.to)} (不含)` : '不限'}.
+					截至 {formatDateTime(batch.as_of)}, 跨页匹配 {matched} 条失败任务, 保留原任务记录.
+				</Dialog.Description>
+			</Dialog.Header>
+			{#if cleanup}
+				<p class="text-sm text-destructive">将永久删除暂存文件, 包括原始上传包. 删除后无法直接重试对应的导入任务.</p>
+			{:else}
+				<p class="text-sm">为可重试的任务创建新任务, 请保持页面打开直到提交完成.</p>
+			{/if}
+			<Dialog.Footer>
+				<Button variant="outline" onclick={() => confirmOpen = false}>取消</Button>
+				<Button variant={cleanup ? 'destructive' : 'default'} onclick={runBatch}>
+					{cleanup ? '确认删除暂存文件' : '确认重试'}
+				</Button>
+			</Dialog.Footer>
+		{/if}
+	</Dialog.Content>
+</Dialog.Root>
 
 <Dialog.Root bind:open={detailOpen}>
 	<Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-2xl">

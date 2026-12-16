@@ -818,6 +818,20 @@ impl Db {
         Ok(row)
     }
 
+    pub async fn retry_as_set_lookup(&self, id: i64, fencing: i64) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE api_queries
+             SET state = 'queued', run_after = now(), metadata = metadata - 'beatmap_ids',
+                 started_at = NULL, lease_expires_at = NULL
+             WHERE id = $1 AND fencing = $2 AND state = 'running'",
+        )
+        .bind(id)
+        .bind(fencing)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// quota 满/冷却等推迟, 不记为失败; fencing 不符说明已被重新领取.
     pub async fn requeue_api_query(
         &self,

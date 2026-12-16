@@ -368,6 +368,8 @@
 								<Badge variant="destructive" class="text-[10px]">已禁用</Badge>
 							{:else if item.ready}
 								<Badge variant="default" class="text-[10px]">就绪</Badge>
+								{#if item.incomplete}<Badge variant="outline" class="text-[10px]">不完整</Badge>{/if}
+								{#if item.checksum_failed}<Badge variant="outline" class="text-[10px]">校验未通过</Badge>{/if}
 							{:else}
 								<Badge variant="secondary" class="text-[10px]">未就绪</Badge>
 							{/if}
@@ -448,6 +450,8 @@
 											<Badge variant="destructive">已禁用</Badge>
 										{:else if item.ready}
 											<Badge variant="default">就绪</Badge>
+											{#if item.incomplete}<Badge variant="outline">不完整</Badge>{/if}
+											{#if item.checksum_failed}<Badge variant="outline">校验未通过</Badge>{/if}
 										{:else}
 											<Badge variant="secondary">未就绪</Badge>
 										{/if}

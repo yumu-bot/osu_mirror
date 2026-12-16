@@ -16,6 +16,8 @@ pub enum StorageError {
     Overflow,
     #[error("resource unavailable")]
     Unavailable,
+    #[error("operation cancelled")]
+    Cancelled,
 }
 
 impl StorageError {
@@ -29,6 +31,10 @@ impl StorageError {
                 std::io::ErrorKind::TimedOut => "io:timed_out",
                 std::io::ErrorKind::Unsupported => "io:unsupported",
                 std::io::ErrorKind::OutOfMemory => "io:out_of_memory",
+                std::io::ErrorKind::StorageFull => "io:storage_full",
+                std::io::ErrorKind::QuotaExceeded => "io:quota_exceeded",
+                std::io::ErrorKind::ReadOnlyFilesystem => "io:read_only_filesystem",
+                std::io::ErrorKind::TooManyLinks => "io:too_many_links",
                 _ => "io:other",
             },
             Self::Zip(_) => "zip",
@@ -38,6 +44,7 @@ impl StorageError {
             Self::Worker(_) => "worker",
             Self::Overflow => "overflow",
             Self::Unavailable => "unavailable",
+            Self::Cancelled => "cancelled",
         }
     }
 }

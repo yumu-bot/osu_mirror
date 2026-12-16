@@ -33,6 +33,8 @@ pub struct ParsedBeatmap {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportedPackage {
     pub set_id: u32,
+    #[serde(default)]
+    pub missing_resources: bool,
     pub files: Vec<ImportedFile>,
     pub beatmaps: Vec<ParsedBeatmap>,
 }

@@ -55,6 +55,16 @@ impl Jobs {
             if stop.is_cancelled() {
                 return Ok(());
             }
+            if matches!(mode, WorkerMode::Import)
+                && self.mirror.storage.require_space(0).is_err_and(|error| {
+                    matches!(error, crate::storage::error::StorageError::Io(ref io) if disk_full(io))
+                })
+            {
+                tokio::select! {
+                    _ = stop.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep(StdDuration::from_secs(self.config.downloader.retry_seconds)) => continue,
+                }
+            }
             let job = match mode {
                 WorkerMode::Admin => {
                     self.mirror
@@ -135,6 +145,21 @@ impl Jobs {
                             .await?;
                     }
                 }
+                Err(error) if waiting_for_disk(&error) => {
+                    let reason = "waiting for disk space";
+                    if job.row.error_summary.as_deref() != Some(reason) {
+                        tracing::warn!(job_id = job.row.id, "waiting for disk space");
+                    }
+                    self.mirror
+                        .db
+                        .requeue_waiting_job(
+                            job.token,
+                            Utc::now()
+                                + Duration::seconds(self.config.downloader.retry_seconds as i64),
+                            reason,
+                        )
+                        .await?;
+                }
                 Err(JobsError::Deferred) => {
                     let now = Utc::now();
                     let quota_ready = self.mirror.db.next_download_at().await?;
@@ -202,9 +227,9 @@ impl Jobs {
                     } else {
                         self.config.downloader.max_attempts
                     };
-                    if (missing
-                        || (job.row.kind == JobKind::CheckUpdate
-                            && job.row.attempts >= attempt_limit as i32))
+                    let exhausted = job.row.attempts >= attempt_limit as i32;
+                    let checking = job.row.kind == JobKind::CheckUpdate;
+                    if (missing || (checking && exhausted))
                         && let Some(set_id) = job.row.beatmapset_id
                     {
                         let set = self
@@ -213,6 +238,8 @@ impl Jobs {
                             .get_set(set_id)
                             .await?
                             .ok_or_else(|| JobsError::Invalid("set disappeared".into()))?;
+                        let stop_checks = checking
+                            && (exhausted || set.upstream_state.as_deref() == Some("unavailable"));
                         let recorded = self
                             .mirror
                             .db
@@ -223,17 +250,36 @@ impl Jobs {
                                     expected_generation: set.generation,
                                     status: set.status,
                                     last_updated: set.last_updated,
-                                    next_check_at: Some(
+                                    next_check_at: (!stop_checks).then(|| {
                                         Utc::now()
                                             + Duration::seconds(
                                                 self.config.osu_api.not_found_seconds as i64,
-                                            ),
-                                    ),
+                                            )
+                                    }),
                                     upstream_state: Some("unavailable".into()),
                                     metadata: None,
                                 },
                             )
                             .await?;
+                        if missing
+                            && job.row.kind == JobKind::CheckUpdate
+                            && set.source == SetSource::Upload
+                            && !set.update_enabled
+                            && set.ready
+                            && recorded.is_some()
+                        {
+                            self.finish_if_owned(
+                                job.token,
+                                JobFinish::Succeeded {
+                                    summary: Some(
+                                        serde_json::json!({"ready":true,"upstream":"unavailable"})
+                                            .to_string(),
+                                    ),
+                                },
+                            )
+                            .await?;
+                            continue;
+                        }
                         if recorded.is_none() {
                             tracing::debug!(
                                 job_id = job.row.id,
@@ -246,12 +292,14 @@ impl Jobs {
                             continue;
                         }
                     }
-                    if missing || job.row.attempts >= attempt_limit as i32 {
+                    if missing || exhausted {
                         self.finish_if_owned(
                             job.token,
                             JobFinish::Failed {
                                 error: if missing {
                                     "upstream item unavailable".into()
+                                } else if job.row.kind == JobKind::Import {
+                                    format!("import failed: {}", job_failure_category(&error))
                                 } else {
                                     "background operation failed".into()
                                 },
@@ -281,6 +329,12 @@ impl Jobs {
                             .await?;
                     }
                 }
+            }
+            if job.row.kind == JobKind::Import {
+                self.mirror
+                    .storage
+                    .cleanup_attempt(&self.mirror.db, job.token)
+                    .await;
             }
         }
     }
@@ -362,23 +416,39 @@ impl Jobs {
         stop: &CancellationToken,
     ) -> Result<serde_json::Value, JobsError> {
         if job.row.kind == JobKind::Cleanup {
-            let scanned = self
+            let scanned = match self
                 .mirror
                 .storage
                 .reconcile(
                     &self.mirror.db,
                     Duration::seconds(self.config.cleanup.staging_seconds as i64),
+                    stop,
                 )
-                .await?;
-            let mut report = self
+                .await
+            {
+                Ok(scanned) => scanned,
+                Err(crate::storage::error::StorageError::Cancelled) => {
+                    return Err(JobsError::Cancelled);
+                }
+                Err(err) => return Err(err.into()),
+            };
+            let mut report = match self
                 .mirror
                 .storage
                 .collect(
                     &self.mirror.db,
                     Duration::seconds(self.config.cleanup.grace_seconds as i64),
                     self.config.cleanup.batch_size,
+                    stop,
                 )
-                .await?;
+                .await
+            {
+                Ok(report) => report,
+                Err(crate::storage::error::StorageError::Cancelled) => {
+                    return Err(JobsError::Cancelled);
+                }
+                Err(err) => return Err(err.into()),
+            };
             report.scanned = scanned;
             tracing::info!(
                 scanned,
@@ -447,6 +517,9 @@ impl Jobs {
                 );
                 return Ok(serde_json::json!({"ready":false,"skipped":"upload update disabled"}));
             }
+            self.mirror
+                .storage
+                .require_space(self.config.storage.max_package_bytes)?;
         }
         if let Some(relative) = payload.upload_path {
             // 本地上传先离线解包归档并置为就绪, 官方状态由后台 CheckUpdate 异步同步.
@@ -464,7 +537,11 @@ impl Jobs {
             tracing::info!(generation, "upload set published");
             return Ok(serde_json::json!({"generation":generation}));
         }
-        let suffix = format!("pre:{}", job.row.attempts);
+        let suffix = if set.source == SetSource::Upload || set.metadata["incomplete"] == true {
+            format!("full:{}", job.row.attempts)
+        } else {
+            format!("pre:{}", job.row.attempts)
+        };
         // 管理员豁免只作用于本次检查的首次尝试, 重试按普通后台请求计数.
         let admin_exempt =
             payload.admin && job.row.kind == JobKind::CheckUpdate && job.row.attempts <= 1;
@@ -472,37 +549,23 @@ impl Jobs {
         if upstream.set_id != official_id {
             return Err(JobsError::Invalid("upstream returned different set".into()));
         }
-        // 上传默认不进入更新池; 即使尚未 ready 也不能被官方包隐式覆盖.
-        if job.row.kind == JobKind::CheckUpdate
-            && set.source == SetSource::Upload
-            && !set.update_enabled
-        {
-            self.persist_check(
-                job,
-                CheckOutcome {
-                    set_id: set.id,
-                    expected_generation: set.generation,
-                    status: upstream.status.clone(),
-                    last_updated: Some(upstream.last_updated),
-                    next_check_at: upstream::next_check(
-                        &upstream,
-                        Utc::now(),
-                        &self.config.scheduler,
-                    ),
-                    upstream_state: None,
-                    metadata: Some(serde_json::to_value(&upstream)?),
-                },
-            )
-            .await?;
-            return Ok(serde_json::json!({"changed":false,"skipped":"upload update disabled"}));
-        }
-        // force 跳过未变化快返, 仍走完整下载与 CAS 发布.
-        if job.row.kind == JobKind::CheckUpdate && set.ready && !payload.force {
+        let upload_only = set.source == SetSource::Upload && !set.update_enabled;
+        if job.row.kind == JobKind::CheckUpdate {
             let old: Option<UpstreamSnapshot> = serde_json::from_value(set.metadata.clone()).ok();
-            if old
-                .as_ref()
-                .is_some_and(|old| !upstream::content_changed(old, &upstream))
-            {
+            let unchanged = set.ready
+                && !payload.force
+                && old
+                    .as_ref()
+                    .is_some_and(|old| !upstream::content_changed(old, &upstream));
+            if upload_only || unchanged {
+                let maps = self.mirror.db.set_beatmaps(set.id).await?;
+                let metadata = upstream::checked_metadata(
+                    &upstream,
+                    set.metadata["missing_resources"] == true,
+                    maps.iter()
+                        .filter(|map| map.active)
+                        .map(|map| (map.beatmap_id, map.checksum.as_deref())),
+                )?;
                 self.persist_check(
                     job,
                     CheckOutcome {
@@ -516,20 +579,34 @@ impl Jobs {
                             &self.config.scheduler,
                         ),
                         upstream_state: None,
-                        metadata: Some(serde_json::to_value(&upstream)?),
+                        metadata: Some(metadata),
                     },
                 )
                 .await?;
+                if upload_only {
+                    return Ok(
+                        serde_json::json!({"changed":false,"skipped":"upload update disabled"}),
+                    );
+                }
                 return Ok(serde_json::json!({"changed":false}));
             }
         }
         let retention = Duration::seconds(self.config.cleanup.staging_seconds as i64);
-        let package = self.download(job, &set, stop).await?;
-        let imported = self
-            .mirror
+        let imported = async {
+            let package = self.download(job, &set, stop).await?;
+            let package = self
+                .mirror
+                .storage
+                .import_package(&self.mirror.db, job.token, package, official_id, retention)
+                .await?;
+            Ok::<_, JobsError>(package)
+        }
+        .await;
+        self.mirror
             .storage
-            .import_package(&self.mirror.db, job.token, package, official_id, retention)
-            .await?;
+            .cleanup_attempt(&self.mirror.db, job.token)
+            .await;
+        let imported = imported?;
         let after = self
             .query_set(job, &format!("post:{}", job.row.attempts), false, stop)
             .await?;
@@ -538,7 +615,6 @@ impl Jobs {
                 "upstream changed while downloading".into(),
             ));
         }
-        upstream::validate_official(&imported, &after)?;
         let generation = self
             .mirror
             .publish(
@@ -574,6 +650,9 @@ impl Jobs {
             _ = stop.cancelled() => return Err(JobsError::Cancelled),
             permit = self.download_slots.acquire() => permit.map_err(|_| JobsError::Cancelled)?,
         };
+        self.mirror
+            .storage
+            .require_space(self.config.storage.max_package_bytes)?;
         let (record, path) = self
             .mirror
             .storage
@@ -655,6 +734,23 @@ impl Jobs {
     }
 }
 
+fn disk_full(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    )
+}
+
+fn waiting_for_disk(error: &JobsError) -> bool {
+    match error {
+        JobsError::Storage(crate::storage::error::StorageError::Io(error)) => disk_full(error),
+        JobsError::Download(failure) => {
+            matches!(&failure.reason, DownloadError::Io(error) if disk_full(error))
+        }
+        _ => false,
+    }
+}
+
 /// 管理员删除或并发发布已改变当前索引, 旧任务不应继续重试.
 fn is_stale_result(error: &JobsError) -> bool {
     matches!(
@@ -670,7 +766,10 @@ fn is_stale_result(error: &JobsError) -> bool {
 fn job_failure_category(error: &JobsError) -> &'static str {
     match error {
         JobsError::Db(error) => db_failure_category(error),
-        JobsError::Storage(_) => "storage",
+        JobsError::Storage(crate::storage::error::StorageError::Db(error)) => {
+            db_failure_category(error)
+        }
+        JobsError::Storage(error) => error.error_code(),
         JobsError::Mirror(MirrorError::Db(error)) => db_failure_category(error),
         JobsError::Mirror(MirrorError::Invalid(_)) => "mirror_invalid",
         JobsError::Mirror(MirrorError::Unavailable) => "mirror_unavailable",

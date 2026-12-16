@@ -79,6 +79,8 @@ pub struct BeatmapsetInfo {
     pub status: String,
     pub source: String,
     pub ready: bool,
+    pub incomplete: bool,
+    pub checksum_failed: Option<bool>,
     pub update_enabled: bool,
     pub last_updated: Option<DateTime<Utc>>,
     pub beatmaps: Vec<BeatmapInfo>,
@@ -107,6 +109,8 @@ impl BeatmapsetInfo {
             }
             .into(),
             ready: set.ready,
+            incomplete: set.metadata["incomplete"] == true,
+            checksum_failed: set.metadata["checksum_failed"].as_bool(),
             update_enabled: set.update_enabled,
             last_updated: set.last_updated,
             beatmaps: beatmaps

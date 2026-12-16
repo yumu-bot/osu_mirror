@@ -221,6 +221,9 @@
 							<Badge variant="destructive">已禁用</Badge>
 						{:else if detail.ready}
 							<Badge variant="default">就绪</Badge>
+							{#if detail.incomplete}<Badge variant="outline">不完整</Badge>{/if}
+							{#if detail.checksum_failed}<Badge variant="outline">校验未通过</Badge>{/if}
+							{#if detail.upstream_state === 'unavailable'}<Badge variant="outline">上游不可用</Badge>{/if}
 						{:else}
 							<Badge variant="secondary">未就绪</Badge>
 						{/if}

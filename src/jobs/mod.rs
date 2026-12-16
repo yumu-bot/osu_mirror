@@ -34,13 +34,20 @@ impl Jobs {
         self.mirror.db.settle_startup_reservations().await?;
         self.mirror.db.expire_jobs().await?;
         if self.config.cleanup.reconcile_on_startup {
-            self.mirror
+            match self
+                .mirror
                 .storage
                 .reconcile(
                     &self.mirror.db,
                     Duration::seconds(self.config.cleanup.staging_seconds as i64),
+                    &shutdown,
                 )
-                .await?;
+                .await
+            {
+                Ok(_) => {}
+                Err(crate::storage::error::StorageError::Cancelled) => return Ok(()),
+                Err(err) => return Err(err.into()),
+            }
         }
         let mut tasks = tokio::task::JoinSet::new();
         for index in 0..self.config.downloader.concurrency {
@@ -169,7 +176,7 @@ impl Jobs {
         let (set, outcome) = self
             .mirror
             .db
-            .prepare_set_stub(official_id as i64, &spec)
+            .prepare_upload(official_id as i64, &spec, file.id)
             .await?;
         if set.is_disabled() {
             return Err(JobsError::Invalid("set disabled".into()));
@@ -177,14 +184,6 @@ impl Jobs {
         if outcome.reused {
             return Err(JobsError::UploadConflict(official_id));
         }
-        self.mirror
-            .db
-            .attach_managed_to_job(
-                file.id,
-                outcome.job_id,
-                Utc::now() + Duration::seconds(self.config.cleanup.staging_seconds as i64),
-            )
-            .await?;
         Ok(outcome)
     }
 }

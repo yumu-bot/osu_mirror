@@ -154,6 +154,13 @@ impl Storage {
         self.root.as_ref()
     }
 
+    pub fn require_space(&self, bytes: u64) -> Result<(), StorageError> {
+        if fs2::available_space(self.root())? < bytes.saturating_add(64 * 1024 * 1024) {
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+        }
+        Ok(())
+    }
+
     pub fn path(&self, relative: &str) -> Result<PathBuf, StorageError> {
         let path = Path::new(relative);
         if path.is_absolute()

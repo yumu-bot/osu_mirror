@@ -62,11 +62,14 @@ FROM admin_events
 WHERE id = $1
 "#;
 
-const JOBS_SQL: &str = r#"
+const JOBS_SELECT: &str = r#"
 SELECT j.id, j.kind::text AS kind, j.dedup_key, j.beatmapset_id, b.official_set_id,
        j.state::text AS state, j.priority, j.run_after, j.attempts, j.lease_owner,
        j.lease_expires_at, j.fencing, j.cancel_requested, j.error_summary,
        NULL::jsonb AS metadata, j.created_at, j.started_at, j.finished_at
+"#;
+
+const JOBS_FILTER: &str = r#"
 FROM jobs j
 LEFT JOIN beatmapsets b ON b.id = j.beatmapset_id
 WHERE ($1::bigint IS NULL OR j.id < $1)
@@ -75,8 +78,6 @@ WHERE ($1::bigint IS NULL OR j.id < $1)
   AND ($4::bigint IS NULL OR b.official_set_id = $4)
   AND ($5::timestamptz IS NULL OR j.created_at >= $5)
   AND ($6::timestamptz IS NULL OR j.created_at < $6)
-ORDER BY j.id DESC
-LIMIT $7
 "#;
 
 const JOB_DETAIL_SQL: &str = r#"
@@ -491,7 +492,8 @@ pub async fn list_jobs(
     validate_choice("state", query.state.as_deref(), JOB_STATES)?;
     validate_range(query.from, query.to)?;
     let (limit, fetch) = page_params(query.limit)?;
-    let rows = sqlx::query_as::<_, JobHistoryRow>(JOBS_SQL)
+    let sql = format!("{JOBS_SELECT} {JOBS_FILTER} ORDER BY j.id DESC LIMIT $7");
+    let rows = sqlx::query_as::<_, JobHistoryRow>(&sql)
         .bind(query.cursor)
         .bind(query.kind.as_deref())
         .bind(query.state.as_deref())
@@ -649,11 +651,20 @@ pub async fn retry_job(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<JobRetryAccepted>), WebError> {
+    let accepted = enqueue_retry(&state, id, false).await?;
+    Ok((StatusCode::ACCEPTED, Json(accepted)))
+}
+
+async fn enqueue_retry(
+    state: &AppState,
+    id: i64,
+    batch: bool,
+) -> Result<JobRetryAccepted, WebError> {
     let db = &state.jobs.mirror.db;
     let Some(job) = db.job(id).await? else {
         return Err(WebError::not_found(MissingReason::Missing));
     };
-    if !matches!(job.state, JobState::Failed | JobState::Cancelled) {
+    if job.state != JobState::Failed && (batch || job.state != JobState::Cancelled) {
         return Err(WebError::Conflict(
             "job can only be retried after it failed or was cancelled".into(),
         ));
@@ -689,7 +700,8 @@ pub async fn retry_job(
         .fetch_optional(&mut *tx)
         .await?;
     match locked.as_deref() {
-        Some("failed" | "cancelled") => {}
+        Some("failed") => {}
+        Some("cancelled") if !batch => {}
         Some(_) => {
             tx.rollback().await?;
             return Err(WebError::Conflict(
@@ -702,15 +714,30 @@ pub async fn retry_job(
         }
     }
 
+    if batch && let Some(set_id) = job.beatmapset_id {
+        let superseded = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE beatmapset_id = $1 AND id > $2 AND dedup_key = $3)",
+        )
+        .bind(set_id)
+        .bind(id)
+        .bind(&job.dedup_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if superseded {
+            return Err(WebError::Conflict("a newer job exists for this key".into()));
+        }
+    }
+
     let upload_file_id = if let Some(path) = upload_path.as_deref() {
         let file_id = sqlx::query_scalar::<_, i64>(
             "SELECT id FROM managed_files
-             WHERE rel_path = $1 AND status IN ('planned', 'present')
+             WHERE rel_path = $1 AND owner_job_id = $2 AND status = 'present' AND category = 'staging'
              ORDER BY id DESC
              LIMIT 1
              FOR UPDATE",
         )
         .bind(path)
+        .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(file_id) = file_id else {
@@ -750,11 +777,12 @@ pub async fn retry_job(
         let updated = sqlx::query(
             "UPDATE managed_files
              SET owner_job_id = $1, expires_at = $2
-             WHERE id = $3 AND status IN ('planned', 'present')",
+             WHERE id = $3 AND owner_job_id = $4 AND status = 'present'",
         )
         .bind(new_id)
         .bind(expires_at)
         .bind(file_id)
+        .bind(id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -767,14 +795,161 @@ pub async fn retry_job(
     }
 
     tx.commit().await?;
-    super::admin::audit(&state, "retry_job", "job", Some(id)).await;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(JobRetryAccepted {
-            job_id: new_id,
-            source_job_id: id,
-        }),
-    ))
+    super::admin::audit(state, "retry_job", "job", Some(id)).await;
+    Ok(JobRetryAccepted {
+        job_id: new_id,
+        source_job_id: id,
+    })
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobBatchAction {
+    Retry,
+    Cleanup,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobBatchRequest {
+    pub action: JobBatchAction,
+    pub preview: bool,
+    pub as_of: DateTime<Utc>,
+    pub state: String,
+    pub kind: Option<String>,
+    pub set_id: Option<u32>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub cursor: Option<i64>,
+}
+
+#[derive(Default, Serialize, ToSchema)]
+pub struct JobBatchResult {
+    pub matched: i64,
+    pub processed: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub files: i64,
+    pub next_cursor: Option<i64>,
+}
+
+/// 预览统计全部匹配任务, 执行按 id 倒序分批. 清理包含原上传包, 不删除任务历史.
+#[utoipa::path(
+    post,
+    path = "/api/admin/jobs/batch",
+    tag = "admin",
+    request_body = JobBatchRequest,
+    responses(
+        (status = 200, body = JobBatchResult),
+        (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn batch_jobs(
+    State(state): State<AppState>,
+    Json(body): Json<JobBatchRequest>,
+) -> Result<Json<JobBatchResult>, WebError> {
+    const BATCH: u32 = 100;
+    validate_choice("state", Some(&body.state), &["failed"])?;
+    validate_choice("kind", body.kind.as_deref(), JOB_KINDS)?;
+    validate_range(body.from, body.to)?;
+    let filter = format!("{JOBS_FILTER} AND j.finished_at <= $7");
+    let sql = if body.preview {
+        format!("SELECT COUNT(*) {filter}")
+    } else {
+        format!(
+            "SELECT j.id {filter} ORDER BY j.id DESC LIMIT {}",
+            BATCH + 1
+        )
+    };
+    let query = sqlx::query_scalar::<_, i64>(&sql)
+        .bind(body.cursor)
+        .bind(body.kind.as_deref())
+        .bind(&body.state)
+        .bind(body.set_id.map(i64::from))
+        .bind(body.from)
+        .bind(body.to)
+        .bind(body.as_of);
+    let pool = &state.jobs.mirror.db.pool;
+    let mut result = JobBatchResult::default();
+    if body.preview {
+        result.matched = query.fetch_one(pool).await?;
+        return Ok(Json(result));
+    }
+    let (ids, page) = into_page(query.fetch_all(pool).await?, BATCH, |id| *id);
+    result.matched = ids.len() as i64;
+    result.next_cursor = page.next_cursor;
+    for id in ids {
+        let outcome = match body.action {
+            JobBatchAction::Retry => enqueue_retry(&state, id, true).await.map(|_| true),
+            JobBatchAction::Cleanup => cleanup_failed_job(&state, id, &mut result.files).await,
+        };
+        match outcome {
+            Ok(true) => result.processed += 1,
+            Ok(false) | Err(WebError::Conflict(_) | WebError::NotFound { .. }) => {
+                result.skipped += 1
+            }
+            Err(error) => {
+                tracing::warn!(job_id = id, %error, "batch job action failed");
+                result.failed += 1;
+            }
+        }
+    }
+    Ok(Json(result))
+}
+
+async fn cleanup_failed_job(state: &AppState, id: i64, files: &mut i64) -> Result<bool, WebError> {
+    let mirror = &state.jobs.mirror;
+    let mut tx = mirror.db.pool.begin().await?;
+    // 与重试按相同顺序锁定任务和文件. 提交后 deleting 文件不能再被转交给重试任务.
+    let failed = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM jobs WHERE id = $1 AND state = 'failed' FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if failed.is_none() {
+        return Ok(false);
+    }
+    let claimed = sqlx::query_as::<_, crate::db::ManagedFileRow>(
+        "UPDATE managed_files f
+         SET status = 'deleting', expires_at = now() + interval '5 minutes'
+         WHERE f.owner_job_id = $1 AND f.rel_path LIKE 'staging/%'
+           AND f.status IN ('planned', 'present', 'error')
+           AND NOT EXISTS (
+               SELECT 1 FROM managed_files other
+               WHERE other.rel_path = f.rel_path AND other.id <> f.id
+                 AND other.status IN ('planned', 'present', 'deleting'))
+         RETURNING f.*",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if claimed.is_empty() {
+        return Ok(false);
+    }
+    super::admin::audit(state, "cleanup_job_files", "job", Some(id)).await;
+    let mut failed = false;
+    for file in claimed {
+        match mirror.storage.remove_managed(&mirror.db, &file).await {
+            Ok(()) => *files += 1,
+            Err(error) => {
+                failed = true;
+                tracing::warn!(
+                    job_id = id,
+                    file_id = file.id,
+                    failure = error.error_code(),
+                    "job file cleanup failed"
+                );
+            }
+        }
+    }
+    if failed {
+        return Err(WebError::Internal);
+    }
+    Ok(true)
 }
 
 /// 清理历史: 列出 cleanup 任务及持久化的清理报告, 按 id 倒序游标分页.
@@ -890,6 +1065,7 @@ pub(super) fn router() -> utoipa_axum::router::OpenApiRouter<super::AppState> {
     let router = router.routes(routes!(list_admin_events));
     let router = router.routes(routes!(get_admin_event));
     let router = router.routes(routes!(list_jobs));
+    let router = router.routes(routes!(batch_jobs));
     let router = router.routes(routes!(get_job));
     let router = router.routes(routes!(list_job_files));
     let router = router.routes(routes!(cancel_job));

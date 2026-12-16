@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 use rosu_v2::model::beatmap::{Beatmap, BeatmapsetExtended};
@@ -7,7 +7,7 @@ use super::{
     error::MirrorError,
     model::{UpstreamBeatmap, UpstreamSnapshot},
 };
-use crate::{config::SchedulerConfig, storage::model::ImportedPackage};
+use crate::config::SchedulerConfig;
 
 pub fn snapshot(set: &BeatmapsetExtended) -> Result<UpstreamSnapshot, MirrorError> {
     let maps = set
@@ -96,57 +96,33 @@ pub fn content_changed(old: &UpstreamSnapshot, new: &UpstreamSnapshot) -> bool {
         || old.video != new.video
         || old.storyboard != new.storyboard
         || old.beatmaps != new.beatmaps
-        || new.beatmaps.iter().any(|map| map.checksum.is_none())
 }
 
-fn ensure_same_beatmap_ids(
-    package: &ImportedPackage,
-    upstream: &UpstreamSnapshot,
-) -> Result<(), MirrorError> {
-    let upstream_ids: HashSet<u32> = upstream.beatmaps.iter().map(|map| map.id).collect();
-    let package_ids: HashSet<u32> = package.beatmaps.iter().map(|map| map.id).collect();
-    if package.set_id != upstream.set_id
-        || upstream_ids.len() != upstream.beatmaps.len()
-        || package_ids.len() != package.beatmaps.len()
-        || upstream_ids != package_ids
-    {
-        return Err(MirrorError::Invalid(
-            "package difficulty set differs from upstream".into(),
-        ));
-    }
-    Ok(())
-}
-
-pub fn validate_official(
-    package: &ImportedPackage,
-    upstream: &UpstreamSnapshot,
-) -> Result<(), MirrorError> {
-    ensure_same_beatmap_ids(package, upstream)?;
-    for map in &upstream.beatmaps {
-        let local = package
-            .beatmaps
-            .iter()
-            .find(|local| local.id == map.id)
-            .ok_or_else(|| MirrorError::Invalid("missing upstream beatmap".into()))?;
-        if !map
-            .checksum
-            .as_ref()
-            .is_some_and(|checksum| checksum.eq_ignore_ascii_case(&local.checksum))
-        {
-            return Err(MirrorError::Invalid(
-                "upstream checksum missing or changed".into(),
-            ));
+pub fn checked_metadata<'a>(
+    snapshot: &UpstreamSnapshot,
+    missing_resources: bool,
+    maps: impl Iterator<Item = (i64, Option<&'a str>)>,
+) -> Result<serde_json::Value, MirrorError> {
+    let mut local: HashMap<_, _> = maps.collect();
+    let mut incomplete = missing_resources;
+    let mut checksum_failed = false;
+    for map in &snapshot.beatmaps {
+        match local.remove(&i64::from(map.id)) {
+            None => incomplete = true,
+            Some(actual) => {
+                checksum_failed |= !map
+                    .checksum
+                    .as_deref()
+                    .zip(actual)
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+            }
         }
     }
-    Ok(())
-}
-
-/// 上传只要求官方难度 ID 集合一致, checksum 允许差异.
-pub fn validate_upload(
-    package: &ImportedPackage,
-    upstream: &UpstreamSnapshot,
-) -> Result<(), MirrorError> {
-    ensure_same_beatmap_ids(package, upstream)
+    let mut metadata = serde_json::to_value(snapshot)?;
+    metadata["missing_resources"] = missing_resources.into();
+    metadata["incomplete"] = incomplete.into();
+    metadata["checksum_failed"] = (checksum_failed || !local.is_empty()).into();
+    Ok(metadata)
 }
 
 pub fn next_check(

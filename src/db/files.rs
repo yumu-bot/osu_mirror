@@ -77,7 +77,7 @@ impl Db {
     pub async fn mark_managed_deleted(&self, id: i64) -> Result<(), DbError> {
         let done = sqlx::query(
             "UPDATE managed_files SET status = 'deleted', deleted_at = now()
-             WHERE id = $1 AND status IN ('planned', 'present', 'deleting', 'error')",
+             WHERE id = $1 AND status IN ('planned', 'present', 'deleting', 'error', 'deleted')",
         )
         .bind(id)
         .execute(&self.pool)
@@ -118,7 +118,10 @@ impl Db {
                        SELECT 1 FROM jobs j
                        WHERE j.id = f.owner_job_id
                          AND (j.state = 'queued'
-                           OR (j.state = 'running' AND j.lease_expires_at > now())))
+                           OR (j.state = 'running' AND j.lease_expires_at > now())
+                           OR (j.kind = 'import' AND j.state IN ('running', 'failed')
+                               AND f.category = 'staging' AND f.status = 'present'
+                               AND j.metadata->>'upload_path' = f.rel_path)))
                    AND NOT EXISTS (
                        SELECT 1 FROM blobs b
                        WHERE f.rel_path LIKE 'blobs/%'
@@ -182,25 +185,26 @@ impl Db {
         Ok(row)
     }
 
-    /// 把在途文件 (如上传包) 挂到任务名下保留到导入完成.
-    pub async fn attach_managed_to_job(
+    pub async fn claim_attempt_files(
         &self,
-        id: i64,
-        job_id: i64,
-        expires_at: DateTime<Utc>,
-    ) -> Result<ManagedFileRow, DbError> {
-        let row = sqlx::query_as::<_, ManagedFileRow>(
-            "UPDATE managed_files SET owner_job_id = $2, expires_at = $3
-             WHERE id = $1 AND status IN ('planned', 'present')
-             RETURNING *",
+        token: LeaseToken,
+    ) -> Result<Vec<ManagedFileRow>, DbError> {
+        let rows = sqlx::query_as::<_, ManagedFileRow>(
+            "UPDATE managed_files f SET status = 'deleting', expires_at = now() + interval '5 minutes'
+             WHERE owner_job_id = $1 AND status IN ('planned', 'present', 'error')
+               AND ((category IN ('extract', 'download') AND rel_path LIKE $2)
+                 OR (category = 'staging' AND EXISTS (
+                     SELECT 1 FROM jobs j WHERE j.id = $1 AND j.kind = 'import'
+                       AND j.state = 'succeeded' AND j.fencing = $3
+                       AND j.metadata->>'upload_path' = f.rel_path)))
+             RETURNING f.*",
         )
-        .bind(id)
-        .bind(job_id)
-        .bind(expires_at)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(DbError::ManagedFileNotFound(id))?;
-        Ok(row)
+        .bind(token.job_id)
+        .bind(format!("staging/{}/{}/%", token.job_id, token.fencing))
+        .bind(token.fencing)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 
     /// 按 id 分页列出全部档案 (含历史行), 供磁盘不存在时 mark_deleted 补全对账.

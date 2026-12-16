@@ -190,10 +190,22 @@ impl Mirror {
         if package.set_id as i64 != set.official_set_id || snapshot.set_id != package.set_id {
             return Err(MirrorError::Invalid("set identity mismatch".into()));
         }
-        match source {
-            SetSource::Official => upstream::validate_official(package, snapshot)?,
-            SetSource::Upload => upstream::validate_upload(package, snapshot)?,
+        if package.beatmaps.iter().any(|map| {
+            snapshot
+                .beatmaps
+                .binary_search_by_key(&map.id, |entry| entry.id)
+                .is_err()
+        }) {
+            return Err(MirrorError::Invalid("unexpected beatmap id".into()));
         }
+        let metadata = upstream::checked_metadata(
+            snapshot,
+            package.missing_resources,
+            package
+                .beatmaps
+                .iter()
+                .map(|map| (i64::from(map.id), Some(map.checksum.as_str()))),
+        )?;
         let (files, beatmaps) = Self::build_publish_entries(package)?;
         let generation = self
             .db
@@ -206,7 +218,7 @@ impl Mirror {
                     status: snapshot.status.clone(),
                     last_updated: Some(snapshot.last_updated),
                     next_check_at: upstream::next_check(snapshot, Utc::now(), config),
-                    metadata: serde_json::to_value(snapshot)?,
+                    metadata,
                     files,
                     beatmaps,
                 },
@@ -230,6 +242,8 @@ impl Mirror {
         let artist = package.beatmaps.iter().find_map(|m| m.artist.as_deref());
         let creator = package.beatmaps.iter().find_map(|m| m.creator.as_deref());
         let metadata = json!({
+            "missing_resources": package.missing_resources,
+            "incomplete": package.missing_resources,
             "title": title,
             "artist": artist,
             "creator": creator,

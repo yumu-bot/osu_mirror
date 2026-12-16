@@ -1449,6 +1449,9 @@ async fn load_cleanup_preview(state: &AppState) -> Result<CleanupPreview, WebErr
                 AND (
                     j.state = 'queued'
                     OR (j.state = 'running' AND j.lease_expires_at > now())
+                    OR (j.kind = 'import' AND j.state IN ('running', 'failed')
+                        AND f.category = 'staging' AND f.status = 'present'
+                        AND j.metadata->>'upload_path' = f.rel_path)
                 )
           )
           AND NOT EXISTS (

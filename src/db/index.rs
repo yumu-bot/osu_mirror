@@ -125,28 +125,36 @@ impl Db {
         Ok(row.map(|(g,)| g))
     }
 
-    /// 原子创建/复用 set 档案并登记任务.
-    /// Import 建档即标为 upload 且关闭更新, 未就绪时不得被官方包自动接管.
-    pub async fn prepare_set_stub(
+    /// 原包归属和任务同时提交, 避免 worker 在文件挂接前完成导入.
+    pub async fn prepare_upload(
         &self,
         official_set_id: i64,
         spec: &JobSpec,
+        file_id: i64,
     ) -> Result<(BeatmapsetRow, EnqueueOutcome), DbError> {
-        let source = if spec.kind == JobKind::Import {
-            SetSource::Upload
-        } else {
-            SetSource::Official
-        };
         let mut tx = self.pool.begin().await?;
-        let row = upsert_set_stub(&mut tx, official_set_id, source).await?;
+        let row = upsert_set_stub(&mut tx, official_set_id, SetSource::Upload).await?;
         let outcome = self
             .enqueue_job_in_tx(&mut tx, &bound_spec(spec, &row)?)
             .await?;
+        if !outcome.reused {
+            let updated = sqlx::query(
+                "UPDATE managed_files SET owner_job_id = $2
+                 WHERE id = $1 AND owner_job_id IS NULL AND category = 'staging' AND status = 'present'",
+            )
+            .bind(file_id)
+            .bind(outcome.job_id)
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() != 1 {
+                return Err(DbError::ManagedFileNotFound(file_id));
+            }
+        }
         tx.commit().await?;
         Ok((row, outcome))
     }
 
-    /// 同 prepare_set_stub, PrepareSet 建档为 official; 活跃任务达 max_queued 时返回 QueueFull.
+    /// PrepareSet 建档为 official; 活跃任务达 max_queued 时返回 QueueFull.
     pub async fn prepare_set_stub_bounded(
         &self,
         official_set_id: i64,
