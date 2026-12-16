@@ -21,7 +21,7 @@ use std::{
 use axum::{
     Json,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -241,11 +241,24 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     response
 }
 
+pub(super) fn is_admin_authorized(headers: &HeaderMap, token: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .is_some_and(|(scheme, supplied)| {
+            scheme.eq_ignore_ascii_case("Bearer") && supplied == token
+        })
+}
+
 async fn public_rate_limit(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
+    if is_admin_authorized(request.headers(), &state.jobs.config.web.admin_token) {
+        return next.run(request).await;
+    }
     let allowed = state
         .rate
         .lock()

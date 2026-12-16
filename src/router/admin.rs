@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     middleware::Next,
     response::Response,
 };
@@ -17,7 +17,7 @@ use crate::{
     jobs::error::JobsError,
 };
 
-use super::{AppState, RequestId, error::WebError, model::*};
+use super::{AppState, RequestId, error::WebError, is_admin_authorized, model::*};
 
 static UPLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -32,15 +32,7 @@ pub async fn guard(
         .extensions()
         .get::<RequestId>()
         .map_or_else(|| "unknown".to_owned(), |id| id.0.clone());
-    let token = &state.jobs.config.web.admin_token;
-    let ok = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-        .is_some_and(|(scheme, supplied)| {
-            scheme.eq_ignore_ascii_case("Bearer") && supplied == token
-        });
+    let ok = is_admin_authorized(request.headers(), &state.jobs.config.web.admin_token);
     if !ok {
         tracing::warn!(
             request_id = %request_id,
