@@ -794,6 +794,27 @@ async fn enqueue_retry(
         }
     }
 
+    // 解除旧任务的外键引用后删除原任务, 与新建任务在同一事务内原子提交.
+    sqlx::query("UPDATE api_queries SET job_id = NULL WHERE job_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
+         WHERE owner_job_id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM job_blob_refs WHERE job_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM jobs WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
     tx.commit().await?;
     super::admin::audit(state, "retry_job", "job", Some(id)).await;
     Ok(JobRetryAccepted {
