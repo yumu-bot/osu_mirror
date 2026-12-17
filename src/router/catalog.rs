@@ -15,7 +15,7 @@ use super::{
 };
 
 const DEFAULT_PAGE_SIZE: u32 = 50;
-const MAX_PAGE_SIZE: u32 = 200;
+const MAX_PAGE_SIZE: u32 = 10_0000;
 const LIKE_ESCAPE: &str = " ESCAPE '\\'";
 
 fn page_params(page: Option<u32>, page_size: Option<u32>) -> (u32, u32, i64, i64) {
@@ -1199,4 +1199,27 @@ async fn file_page(pool: &PgPool, query: FileListQuery) -> Result<FilePage, WebE
         pagination: pagination_for(page, page_size, total),
         total_size,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_page_uses_requested_size_for_offset_and_page_count() {
+        let (page, size, limit, offset) = page_params(Some(2), Some(100_000));
+        assert_eq!((page, size, limit, offset), (2, 100_000, 100_000, 100_000));
+        assert_eq!(pagination_for(page, size, 200_000).total_pages, 2);
+        assert_eq!(pagination_for(page, size, 200_001).total_pages, 3);
+    }
+
+    #[test]
+    fn page_params_preserve_defaults_and_bounds() {
+        assert_eq!(page_params(None, None), (1, 50, 50, 0));
+        assert_eq!(page_params(Some(0), Some(0)), (1, 1, 1, 0));
+        assert_eq!(
+            page_params(Some(3), Some(100_001)),
+            (3, 100_000, 100_000, 200_000)
+        );
+    }
 }
