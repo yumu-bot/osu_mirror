@@ -49,6 +49,12 @@ impl Jobs {
         mode: WorkerMode,
     ) -> Result<(), JobsError> {
         let lease_duration = Duration::seconds(self.config.scheduler.lease_seconds as i64);
+        let signals = &self.mirror.db.signals;
+        let ready = match mode {
+            WorkerMode::General => &signals.general,
+            WorkerMode::Admin => &signals.admin,
+            WorkerMode::Import => &signals.import,
+        };
         loop {
             if stop.is_cancelled() {
                 return Ok(());
@@ -66,10 +72,13 @@ impl Jobs {
 
             let Some(job) = self.claim_worker_job(mode, name, lease_duration).await? else {
                 tokio::select! {
-                _ = stop.cancelled() => return Ok(()),
-                _ = tokio::time::sleep(StdDuration::from_secs(self.config.scheduler.poll_seconds)) => continue,
+                    _ = stop.cancelled() => return Ok(()),
+                    _ = ready.notified() => continue,
                 }
             };
+            if !matches!(mode, WorkerMode::Admin) {
+                ready.notify_one();
+            }
             self.run_claimed_job(&job, stop, lease_duration).await?;
         }
     }

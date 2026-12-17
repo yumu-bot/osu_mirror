@@ -130,8 +130,23 @@ async fn bounded_enqueue(
 }
 
 impl Db {
+    pub async fn wake_due_workers(&self) -> Result<(), DbError> {
+        let due = sqlx::query_as::<_, (JobKind, i16)>(
+            "SELECT kind, max(priority) FROM jobs
+             WHERE state = 'queued' AND run_after <= now() AND priority >= 0
+             GROUP BY kind",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (kind, priority) in due {
+            self.signals.wake(kind, priority);
+        }
+        Ok(())
+    }
+
     pub async fn enqueue_job(&self, spec: &JobSpec) -> Result<EnqueueOutcome, DbError> {
         if let Some(job_id) = insert_job(&self.pool, spec).await? {
+            self.signals.enqueued(spec, false);
             return Ok(EnqueueOutcome {
                 job_id,
                 reused: false,
@@ -147,6 +162,7 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         upgrade_if_admin(&mut tx, job_id, spec).await?;
         tx.commit().await?;
+        self.signals.enqueued(spec, true);
         Ok(EnqueueOutcome {
             job_id,
             reused: true,
@@ -162,6 +178,7 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         let outcome = bounded_enqueue(&mut tx, spec, max_queued).await?;
         tx.commit().await?;
+        self.signals.enqueued(spec, outcome.reused);
         Ok(outcome)
     }
 
@@ -198,9 +215,9 @@ impl Db {
         })
     }
 
-    pub async fn claim_next_job(
+    pub async fn claim_next_job<const N: usize>(
         &self,
-        kinds: &[JobKind],
+        kinds: &[JobKind; N],
         worker: &str,
         lease: chrono::Duration,
     ) -> Result<Option<JobLease>, DbError> {
@@ -208,38 +225,41 @@ impl Db {
     }
 
     /// 管理员专用: 只领 priority >= 100 的任务, 不被普通 worker 的额度等待阻塞.
-    pub async fn claim_next_admin_job(
+    pub async fn claim_next_admin_job<const N: usize>(
         &self,
-        kinds: &[JobKind],
+        kinds: &[JobKind; N],
         worker: &str,
         lease: chrono::Duration,
     ) -> Result<Option<JobLease>, DbError> {
         self.claim_job(kinds, worker, lease, 100).await
     }
 
-    async fn claim_job(
+    async fn claim_job<const N: usize>(
         &self,
-        kinds: &[JobKind],
+        kinds: &[JobKind; N],
         worker: &str,
         lease: chrono::Duration,
         min_priority: i16,
     ) -> Result<Option<JobLease>, DbError> {
         let mut tx = self.pool.begin().await?;
-        let kind_strs: Vec<String> = kinds.iter().map(|k| k.as_str().to_string()).collect();
-        // set 级互斥: 不领取同 set 已有 running 的任务
-        let pending = sqlx::query_as::<_, JobRow>(
-            "SELECT * FROM jobs
-             WHERE state = 'queued' AND run_after <= now() AND kind = ANY($1)
-               AND priority >= $2
-               AND (beatmapset_id IS NULL OR NOT EXISTS (
-                   SELECT 1 FROM jobs r
-                   WHERE r.beatmapset_id = jobs.beatmapset_id AND r.state = 'running'))
-             ORDER BY priority DESC, run_after, id
-             FOR UPDATE SKIP LOCKED
-             LIMIT 1",
+        let kind_strs = kinds.map(JobKind::as_str);
+        let pending = sqlx::query_scalar::<_, i64>(
+            "SELECT id, pg_advisory_xact_lock($3::bigint + beatmapset_id)
+             FROM (
+                 SELECT id, beatmapset_id FROM jobs
+                 WHERE state = 'queued' AND run_after <= now() AND kind = ANY($1)
+                   AND priority >= $2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM jobs r
+                       WHERE r.beatmapset_id = jobs.beatmapset_id AND r.state = 'running')
+                 ORDER BY priority DESC, run_after, id
+                 FOR UPDATE SKIP LOCKED
+                 LIMIT 1
+             ) AS candidate",
         )
-        .bind(&kind_strs)
+        .bind(kind_strs.as_slice())
         .bind(min_priority)
+        .bind(SET_CLAIM_LOCK)
         .fetch_optional(&mut *tx)
         .await?;
 
@@ -248,34 +268,20 @@ impl Db {
             return Ok(None);
         };
 
-        // advisory 串行化同 set 的并发领取, 重核后才真正领取
-        if let Some(set_id) = pending.beatmapset_id {
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(SET_CLAIM_LOCK.wrapping_add(set_id))
-                .execute(&mut *tx)
-                .await?;
-            let (running,) = sqlx::query_as::<_, (i64,)>(
-                "SELECT count(*) FROM jobs WHERE beatmapset_id = $1 AND state = 'running'",
-            )
-            .bind(set_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if running > 0 {
-                tx.commit().await?;
-                return Ok(None);
-            }
-        }
-
+        // 等待同谱面锁后需要新语句快照，才能看到前一个领取者刚提交的 running 状态。
         let updated = sqlx::query_as::<_, JobRow>(
             "UPDATE jobs
              SET state = 'running', lease_owner = $1, lease_expires_at = $2,
                  fencing = fencing + 1, attempts = attempts + 1, started_at = now()
              WHERE id = $3 AND state = 'queued'
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs r
+                   WHERE r.beatmapset_id = jobs.beatmapset_id AND r.state = 'running')
              RETURNING *",
         )
         .bind(worker)
         .bind(Utc::now() + lease)
-        .bind(pending.id)
+        .bind(pending)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;

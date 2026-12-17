@@ -816,6 +816,7 @@ async fn enqueue_retry(
         .await?;
 
     tx.commit().await?;
+    db.signals.wake(job.kind, job.priority.max(100));
     super::admin::audit(state, "retry_job", "job", Some(id)).await;
     Ok(JobRetryAccepted {
         job_id: new_id,

@@ -114,6 +114,7 @@ impl Jobs {
         loop {
             tokio::select! { _ = stop.cancelled() => return Ok(()), _ = interval.tick() => {} }
             self.mirror.db.expire_jobs().await?;
+            self.mirror.db.wake_due_workers().await?;
             for set in self.mirror.db.list_due_checks(Utc::now(), 100).await? {
                 let mut spec = JobSpec::new(
                     JobKind::CheckUpdate,

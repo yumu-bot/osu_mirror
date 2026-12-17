@@ -9,7 +9,7 @@ release-frontend:
     bun run build
 
 release-backend:
-    cargo b -r
+    cargo b -r --features mimalloc
 
 build: release-frontend release-backend
 

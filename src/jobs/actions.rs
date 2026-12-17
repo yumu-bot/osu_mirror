@@ -150,6 +150,7 @@ impl Jobs {
             .await
             .map_err(DbError::from)?;
             if upgraded.is_some() {
+                self.mirror.db.signals.wake(active.kind, 100);
                 return Ok(RedownloadOutcome {
                     set_id: set.id,
                     official_set_id: official_id,

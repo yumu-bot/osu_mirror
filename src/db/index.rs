@@ -151,6 +151,7 @@ impl Db {
             }
         }
         tx.commit().await?;
+        self.signals.enqueued(spec, outcome.reused);
         Ok((row, outcome))
     }
 
@@ -167,6 +168,7 @@ impl Db {
             .enqueue_job_bounded_in_tx(&mut tx, &bound_spec(spec, &row)?, max_queued)
             .await?;
         tx.commit().await?;
+        self.signals.enqueued(spec, outcome.reused);
         Ok((row, outcome))
     }
 
