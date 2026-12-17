@@ -3,6 +3,7 @@
 	import { api, formatApiError } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
 	import { formatBytes, formatDateTime, statusVariant } from '#lib/format';
+	import { loadPageState, savePageState } from '#lib/stores/pageState';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
 	import * as Tabs from '#lib/components/ui/tabs';
@@ -20,6 +21,9 @@
 	let apiQueries = $state<ApiQueryInfo[]>([]);
 	let apiRequests = $state<ApiRequestEventInfo[]>([]);
 	let loading = $state(true);
+	const STATE_KEY = 'logs';
+	let activeTab = $state(loadPageState(STATE_KEY, { activeTab: 'audit' }).activeTab);
+
 	let error = $state('');
 
 	async function load() {
@@ -58,7 +62,10 @@
 		<div class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive">{error}</div>
 	{/if}
 
-	<Tabs.Root value="audit">
+	<Tabs.Root
+		bind:value={activeTab}
+		onValueChange={(v) => savePageState(STATE_KEY, { activeTab: v })}
+	>
 		<Tabs.List class="grid w-full grid-cols-2 gap-1 sm:inline-flex sm:w-auto">
 			<Tabs.Trigger value="audit" class="text-xs sm:text-sm">审计 ({adminEvents.length})</Tabs.Trigger>
 			<Tabs.Trigger value="downloads" class="text-xs sm:text-sm">下载 ({downloadEvents.length})</Tabs.Trigger>

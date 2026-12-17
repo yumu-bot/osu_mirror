@@ -104,26 +104,27 @@ impl DownloadManager {
                         && (!req.no_video || entry.source.capabilities().supports_no_video)
                 });
             if let Some(entry) = entry
-                && let Some(_permit) = entry.limiter.try_acquire() {
-                    tried.insert(entry.source.id().to_owned());
-                    let resume = if entry.source.capabilities().supports_range {
-                        Some(token.state)
-                    } else {
-                        drop(token.state);
-                        req.progress.reset(0, None);
-                        None
-                    };
-                    match self.attempt(entry, &req, resume).await {
-                        Ok(result) => return Ok(result),
-                        Err(error) => {
-                            if !self.can_fallback(entry, &error) {
-                                return Err(error);
-                            }
-                            entry.limiter.mark_cooldown(None);
-                            last = Some(error);
+                && let Some(_permit) = entry.limiter.try_acquire()
+            {
+                tried.insert(entry.source.id().to_owned());
+                let resume = if entry.source.capabilities().supports_range {
+                    Some(token.state)
+                } else {
+                    drop(token.state);
+                    req.progress.reset(0, None);
+                    None
+                };
+                match self.attempt(entry, &req, resume).await {
+                    Ok(result) => return Ok(result),
+                    Err(error) => {
+                        if !self.can_fallback(entry, &error) {
+                            return Err(error);
                         }
+                        entry.limiter.mark_cooldown(None);
+                        last = Some(error);
                     }
                 }
+            }
         }
         let entries = self
             .official

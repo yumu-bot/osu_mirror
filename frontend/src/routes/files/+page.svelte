@@ -2,13 +2,15 @@
 	import { onMount } from 'svelte';
 	import { api, formatApiError } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
-	import { formatBytes, formatNumber, statusVariant } from '#lib/format';
+	import { formatBytes, statusVariant } from '#lib/format';
+	import { loadPageState, savePageState } from '#lib/stores/pageState';
+	import PaginationBar from '#lib/components/PaginationBar.svelte';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
 	import { Badge } from '#lib/components/ui/badge';
-	import { Search, RefreshCw, ChevronLeft, ChevronRight } from '@lucide/svelte';
+	import { Search, RefreshCw } from '@lucide/svelte';
 
 	type FileListView = components['schemas']['FileListView'];
 	type CatalogPagination = components['schemas']['CatalogPagination'];
@@ -19,12 +21,25 @@
 	let loading = $state(true);
 	let error = $state('');
 
-	let q = $state('');
-	let role = $state('');
-	let pageNum = $state(1);
-	const pageSize = 20;
+	const STATE_KEY = 'files';
+	const saved = loadPageState(STATE_KEY, {
+		q: '',
+		role: '',
+		pageNum: 1,
+		pageSize: 20
+	});
+
+	let q = $state(saved.q);
+	let role = $state(saved.role);
+	let pageNum = $state(saved.pageNum);
+	let pageSize = $state(saved.pageSize);
+
+	function persistState() {
+		savePageState(STATE_KEY, { q, role, pageNum, pageSize });
+	}
 
 	async function load() {
+		persistState();
 		loading = true;
 		error = '';
 		const query: Record<string, unknown> = { page: pageNum, page_size: pageSize };
@@ -155,34 +170,21 @@
 	</Card.Root>
 
 	{#if pagination}
-		<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-			<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
-			<div class="flex items-center gap-2">
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pageNum <= 1 || loading}
-					onclick={() => {
-						pageNum -= 1;
-						load();
-					}}
-				>
-					<ChevronLeft class="size-4" />
-					上一页
-				</Button>
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pageNum >= pagination.total_pages || loading}
-					onclick={() => {
-						pageNum += 1;
-						load();
-					}}
-				>
-					下一页
-					<ChevronRight class="size-4" />
-				</Button>
-			</div>
-		</div>
+		<PaginationBar
+			{pagination}
+			{pageNum}
+			{pageSize}
+			{loading}
+			onPageChange={(p) => {
+				pageNum = p;
+				load();
+			}}
+			onPageSizeChange={(s) => {
+				pageSize = s;
+				pageNum = 1;
+				load();
+			}}
+			onError={(msg) => (error = msg)}
+		/>
 	{/if}
 </div>

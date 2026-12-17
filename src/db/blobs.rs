@@ -224,13 +224,12 @@ impl Db {
         token: LeaseToken,
         kind: BlobRefKind,
         ttl: chrono::Duration,
-        hashes: &[String],
+        mut wanted: Vec<&str>,
     ) -> Result<u64, DbError> {
         let mut tx = self.pool.begin().await?;
         assert_lease(&mut *tx, token).await?;
 
-        let mut wanted: Vec<String> = hashes.to_vec();
-        wanted.sort();
+        wanted.sort_unstable();
         wanted.dedup();
         let rows = sqlx::query_as::<_, (String, BlobStatus)>(
             "SELECT hash, status FROM blobs WHERE hash = ANY($1) ORDER BY hash FOR UPDATE",
@@ -260,11 +259,11 @@ impl Db {
                 rows.iter().map(|(hash, _)| hash.as_str()).collect();
             let missing = wanted
                 .iter()
-                .find(|hash| !known.contains(hash.as_str()))
-                .cloned()
+                .copied()
+                .find(|hash| !known.contains(hash))
                 .unwrap_or_default();
             tx.rollback().await?;
-            return Err(DbError::BlobNotReady(missing));
+            return Err(DbError::BlobNotReady(missing.to_owned()));
         }
 
         let added = sqlx::query(
@@ -384,7 +383,7 @@ impl Db {
             tx.commit().await?;
             return Ok((Vec::new(), blocked));
         }
-        let hashes: Vec<String> = unreferenced.iter().map(|row| row.hash.clone()).collect();
+        let hashes: Vec<String> = unreferenced.into_iter().map(|row| row.hash).collect();
         let marked = sqlx::query_as::<_, BlobRow>(
             "UPDATE blobs SET status = 'deleting'
              WHERE hash = ANY($1) AND status IN ('present', 'pending', 'error')

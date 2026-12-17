@@ -3,6 +3,7 @@
 	import { api, formatApiError } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
 	import { formatBytes, formatDateTime, formatNumber, statusVariant } from '#lib/format';
+	import { loadPageState, savePageState } from '#lib/stores/pageState';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
 	import * as Tabs from '#lib/components/ui/tabs';
@@ -23,6 +24,9 @@
 	let managedFiles = $state<ManagedFileInfo[]>([]);
 	let loading = $state(true);
 	let cleanupLoading = $state(false);
+	const STATE_KEY = 'storage';
+	let activeTab = $state(loadPageState(STATE_KEY, { activeTab: 'history' }).activeTab);
+
 	let error = $state('');
 	let feedback = $state('');
 
@@ -128,7 +132,10 @@
 		</div>
 	{/if}
 
-	<Tabs.Root value="history">
+	<Tabs.Root
+		bind:value={activeTab}
+		onValueChange={(v) => savePageState(STATE_KEY, { activeTab: v })}
+	>
 		<Tabs.List class="grid w-full grid-cols-3 sm:inline-flex sm:w-auto">
 			<Tabs.Trigger value="history" class="text-xs sm:text-sm">清理历史 ({history.length})</Tabs.Trigger>
 			<Tabs.Trigger value="blobs" class="text-xs sm:text-sm">Blobs ({blobs.length})</Tabs.Trigger>

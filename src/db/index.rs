@@ -216,22 +216,22 @@ impl Db {
         .map(|(hash,)| hash)
         .collect();
 
-        let mut hashes: Vec<String> = publish
+        let mut new_hashes: Vec<_> = publish
             .files
             .iter()
-            .map(|file| file.blob_hash.clone())
+            .map(|file| file.blob_hash.as_str())
+            .chain(
+                publish
+                    .beatmaps
+                    .iter()
+                    .map(|map| map.osu_blob_hash.as_str()),
+            )
             .collect();
-        hashes.extend(
-            publish
-                .beatmaps
-                .iter()
-                .map(|beatmap| beatmap.osu_blob_hash.clone()),
-        );
-        hashes.sort();
-        hashes.dedup();
-        let new_hashes = hashes.clone();
-        hashes.extend(old_hashes.iter().cloned());
-        hashes.sort();
+        new_hashes.sort_unstable();
+        new_hashes.dedup();
+        let mut hashes = new_hashes.clone();
+        hashes.extend(old_hashes.iter().map(String::as_str));
+        hashes.sort_unstable();
         hashes.dedup();
 
         // 与 GC 以相同顺序锁 blob 行 (含旧 hash), 发布与回收互斥
@@ -241,7 +241,7 @@ impl Db {
         .bind(&hashes)
         .fetch_all(&mut *tx)
         .await?;
-        for hash in &new_hashes {
+        for hash in new_hashes {
             match blobs.iter().find(|(h, _)| h == hash) {
                 Some((_, BlobStatus::Present)) => {}
                 Some((h, BlobStatus::Deleting)) => {
@@ -250,7 +250,7 @@ impl Db {
                 }
                 _ => {
                     tx.rollback().await?;
-                    return Err(DbError::BlobNotReady(hash.clone()));
+                    return Err(DbError::BlobNotReady(hash.to_owned()));
                 }
             }
         }
@@ -270,10 +270,10 @@ impl Db {
         let mut roles = Vec::with_capacity(publish.files.len());
         let mut videos = Vec::with_capacity(publish.files.len());
         for file in &publish.files {
-            paths.push(file.path.clone());
-            file_hashes.push(file.blob_hash.clone());
+            paths.push(file.path.as_str());
+            file_hashes.push(file.blob_hash.as_str());
             sizes.push(file.size);
-            roles.push(file.role.as_str().to_string());
+            roles.push(file.role.as_str());
             videos.push(file.referenced_video);
         }
 
@@ -303,14 +303,14 @@ impl Db {
         let mut metadatas = Vec::with_capacity(publish.beatmaps.len());
         for beatmap in &publish.beatmaps {
             beatmap_ids.push(beatmap.beatmap_id);
-            checksums.push(beatmap.checksum.clone());
-            difficulties.push(beatmap.difficulty.clone());
+            checksums.push(beatmap.checksum.as_deref());
+            difficulties.push(beatmap.difficulty.as_str());
             modes.push(beatmap.mode);
-            osu_hashes.push(beatmap.osu_blob_hash.clone());
-            audio_paths.push(beatmap.audio_path.clone());
-            background_paths.push(beatmap.background_path.clone());
-            video_paths.push(beatmap.video_path.clone());
-            metadatas.push(beatmap.metadata.clone());
+            osu_hashes.push(beatmap.osu_blob_hash.as_str());
+            audio_paths.push(beatmap.audio_path.as_deref());
+            background_paths.push(beatmap.background_path.as_deref());
+            video_paths.push(beatmap.video_path.as_deref());
+            metadatas.push(&beatmap.metadata);
         }
 
         sqlx::query(

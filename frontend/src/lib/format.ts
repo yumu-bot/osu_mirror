@@ -32,18 +32,30 @@ export function formatPercent(used: number, total: number): number {
 	return Math.min(100, Math.max(0, Math.round((used / total) * 100)));
 }
 
+const STATUS_ALL = new Set(['ready', 'succeeded', 'ok', 'active', 'enabled', 'ranked', 'loved', 'approved']);
+const STATUS_F = new Set(['failed', 'error', 'disabled', 'deleted', 'expired', 'cooldown', 'cancelled']);
+const STATUS_R = new Set(['running', 'queued', 'pending', 'downloading', 'staging']);
+
 export function statusVariant(
 	status: string | null | undefined
 ): 'default' | 'secondary' | 'destructive' | 'outline' {
 	const s = (status || '').toLowerCase();
-	if (['ready', 'succeeded', 'ok', 'active', 'enabled', 'ranked', 'loved', 'approved'].includes(s)) {
+	if (STATUS_ALL.has(s)) {
 		return 'default';
 	}
-	if (['failed', 'error', 'disabled', 'deleted', 'expired', 'cooldown', 'cancelled'].includes(s)) {
+	if (STATUS_F.has(s)) {
 		return 'destructive';
 	}
-	if (['running', 'queued', 'pending', 'downloading', 'staging'].includes(s)) {
+	if (STATUS_R.has(s)) {
 		return 'secondary';
 	}
 	return 'outline';
+}
+
+const MODE_LIST = ['osu', 'taiko', 'catch', 'mania'] as const;
+
+export type ModeString = (typeof MODE_LIST)[number] | 'unknown';
+
+export function formatModeString(m: number): ModeString {
+	return MODE_LIST[m] ?? 'unknown';
 }

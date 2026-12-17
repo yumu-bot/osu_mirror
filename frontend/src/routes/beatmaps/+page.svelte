@@ -2,14 +2,16 @@
 	import { onMount } from 'svelte';
 	import { api, formatApiError } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
-	import { formatBytes, formatNumber } from '#lib/format';
+	import { formatBytes, formatModeString } from '#lib/format';
+	import { loadPageState, savePageState } from '#lib/stores/pageState';
 	import BeatmapPreviewDialog from '#lib/components/BeatmapPreviewDialog.svelte';
+	import PaginationBar from '#lib/components/PaginationBar.svelte';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
 	import { Badge } from '#lib/components/ui/badge';
-	import { Search, RefreshCw, Eye, ChevronLeft, ChevronRight } from '@lucide/svelte';
+	import { Search, RefreshCw, Eye } from '@lucide/svelte';
 
 	type BeatmapListView = components['schemas']['BeatmapListView'];
 	type CatalogPagination = components['schemas']['CatalogPagination'];
@@ -19,23 +21,39 @@
 	let loading = $state(true);
 	let error = $state('');
 
-	let q = $state('');
-	let mode = $state('');
-	let pageNum = $state(1);
-	const pageSize = 20;
+	const STATE_KEY = 'beatmaps';
+	const saved = loadPageState(STATE_KEY, {
+		q: '',
+		mode: '',
+		pageNum: 1,
+		pageSize: 20
+	});
+
+	let q = $state(saved.q);
+	let mode = $state(saved.mode);
+	let pageNum = $state(saved.pageNum);
+	let pageSize = $state(saved.pageSize);
+
+	function persistState() {
+		savePageState(STATE_KEY, { q, mode, pageNum, pageSize });
+	}
 
 	let previewOpen = $state(false);
 	let current = $state<BeatmapListView | null>(null);
 
 	async function load() {
+		persistState();
 		loading = true;
 		error = '';
-		const query: Record<string, unknown> = { page: pageNum, page_size: pageSize };
-		if (q.trim()) query.q = q.trim();
-		if (mode) query.mode = mode;
-
 		const { data, error: err } = await api.GET('/api/admin/beatmaps', {
-			params: { query: query as any }
+			params: {
+				query: {
+					page: pageNum,
+					page_size: pageSize,
+					keyword: q.trim() || undefined,
+					mode: mode === '' ? undefined : Number(mode)
+				}
+			}
 		});
 		loading = false;
 		if (err || !data) {
@@ -56,15 +74,6 @@
 		pageNum = 1;
 		load();
 	}
-
-    function mapMode(m: number): string {
-        switch (m) {
-            case 1: return "taiko";
-            case 2: return "catch";
-            case 3: return "mania";
-            default: return "osu";
-        }
-    }
 
 	onMount(load);
 </script>
@@ -123,7 +132,7 @@
 						</div>
 						<div class="flex items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1">
-								<Badge variant="outline" class="text-[10px]">{mapMode(bm.mode)}</Badge>
+								<Badge variant="outline" class="text-[10px]">{formatModeString(bm.mode)}</Badge>
 								{#if bm.background_path}<Badge variant="secondary" class="text-[10px]">背景</Badge>{/if}
 								{#if bm.audio_path}<Badge variant="secondary" class="text-[10px]">音频</Badge>{/if}
 								{#if bm.video_path}<Badge variant="secondary" class="text-[10px]">视频</Badge>{/if}
@@ -181,7 +190,7 @@
 										#{sid} {bm.set_title || ''}
 									</a>
 								</Table.Cell>
-								<Table.Cell><Badge variant="outline">{mapMode(bm.mode)}</Badge></Table.Cell>
+								<Table.Cell><Badge variant="outline">{formatModeString(bm.mode)}</Badge></Table.Cell>
 								<Table.Cell>
 									<div class="flex flex-wrap gap-1">
 										{#if bm.background_path}
@@ -211,35 +220,22 @@
 	</Card.Root>
 
 	{#if pagination}
-		<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-			<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
-			<div class="flex items-center gap-2">
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pageNum <= 1 || loading}
-					onclick={() => {
-						pageNum -= 1;
-						load();
-					}}
-				>
-					<ChevronLeft class="size-4" />
-					上一页
-				</Button>
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pageNum >= pagination.total_pages || loading}
-					onclick={() => {
-						pageNum += 1;
-						load();
-					}}
-				>
-					下一页
-					<ChevronRight class="size-4" />
-				</Button>
-			</div>
-		</div>
+		<PaginationBar
+			{pagination}
+			{pageNum}
+			{pageSize}
+			{loading}
+			onPageChange={(p) => {
+				pageNum = p;
+				load();
+			}}
+			onPageSizeChange={(s) => {
+				pageSize = s;
+				pageNum = 1;
+				load();
+			}}
+			onError={(msg) => (error = msg)}
+		/>
 	{/if}
 </div>
 

@@ -80,9 +80,10 @@ impl DownloadProgress {
         loop {
             let actual = current.saturating_add(bytes);
             if let Some(limit) = limit
-                && actual > limit {
-                    return Err(super::DownloadError::SizeLimitExceeded { limit, actual });
-                }
+                && actual > limit
+            {
+                return Err(super::DownloadError::SizeLimitExceeded { limit, actual });
+            }
             match self.downloaded.compare_exchange_weak(
                 current,
                 actual,

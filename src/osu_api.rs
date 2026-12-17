@@ -1,11 +1,11 @@
 use std::time::Duration;
 
+use crate::config::OsuApiConfig;
+use rosu_v2::prelude::Beatmap;
 use rosu_v2::{
     Osu, OsuResult,
     model::beatmap::{BeatmapExtended, BeatmapsetExtended},
 };
-use rosu_v2::prelude::Beatmap;
-use crate::config::OsuApiConfig;
 
 pub struct OsuApi {
     client: Osu,
@@ -31,7 +31,10 @@ impl OsuApi {
         self.client.beatmapset(id).await
     }
 
-    pub(crate) async fn beatmapsets<T:IntoIterator<Item = u32>>(&self, id: T) -> OsuResult<Vec<Beatmap>> {
+    pub(crate) async fn beatmapsets<T: IntoIterator<Item = u32>>(
+        &self,
+        id: T,
+    ) -> OsuResult<Vec<Beatmap>> {
         self.client.beatmaps(id).await
     }
 }

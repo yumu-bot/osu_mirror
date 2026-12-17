@@ -289,9 +289,12 @@ impl Mirror {
             .into_iter()
             .filter(|file| video || !file.referenced_video || file.role != FileRole::Video)
             .collect();
-        let hashes: Vec<_> = selected.iter().map(|file| file.blob_hash.clone()).collect();
+        let hashes = selected
+            .iter()
+            .map(|file| file.blob_hash.as_str())
+            .collect();
         self.db
-            .acquire_blob_refs(token, BlobRefKind::Read, ttl, &hashes)
+            .acquire_blob_refs(token, BlobRefKind::Read, ttl, hashes)
             .await?;
         let current = self
             .db
@@ -399,12 +402,7 @@ impl Mirror {
         ttl: Duration,
     ) -> Result<model::ResourceFile, MirrorError> {
         self.db
-            .acquire_blob_refs(
-                token,
-                BlobRefKind::Read,
-                ttl,
-                std::slice::from_ref(&file.blob_hash),
-            )
+            .acquire_blob_refs(token, BlobRefKind::Read, ttl, vec![file.blob_hash.as_str()])
             .await?;
         let current = self
             .db

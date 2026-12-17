@@ -682,7 +682,7 @@ async fn enqueue_retry(
     } else {
         None
     };
-    let mut retry_metadata = job.metadata.clone();
+    let mut retry_metadata = job.metadata;
     if job.kind == JobKind::Cleanup
         && let Some(object) = retry_metadata.as_object_mut()
     {
@@ -1048,11 +1048,7 @@ fn into_page<T>(
     if has_more {
         rows.truncate(limit as usize);
     }
-    let next_cursor = if has_more {
-        rows.last().map(id)
-    } else {
-        None
-    };
+    let next_cursor = if has_more { rows.last().map(id) } else { None };
     (
         rows,
         HistoryPagination {

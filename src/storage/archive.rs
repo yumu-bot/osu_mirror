@@ -49,6 +49,9 @@ fn u64le(v: u64, out: &mut Vec<u8>) {
 impl Archive {
     pub fn build(mut entries: Vec<Entry>, context: &str) -> Result<Self, StorageError> {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
+        if entries.windows(2).any(|pair| pair[0].name == pair[1].name) {
+            return Err(StorageError::Invalid("duplicate archive entry".into()));
+        }
         let mut segments = Vec::new();
         let mut central = Vec::new();
         let mut offset = 0;
@@ -57,7 +60,6 @@ impl Archive {
         digest.update(b"osu-store-layout-v1");
         digest.update((context.len() as u64).to_le_bytes());
         digest.update(context.as_bytes());
-        let mut previous: Option<String> = None;
         for entry in entries {
             if super::normalize_path(&entry.name)? != entry.name {
                 return Err(StorageError::Invalid(
@@ -72,10 +74,6 @@ impl Archive {
             if source_size.is_some_and(|size| size != entry.size) {
                 return Err(StorageError::Invalid("archive source size mismatch".into()));
             }
-            if previous.as_ref() == Some(&entry.name) {
-                return Err(StorageError::Invalid("duplicate archive entry".into()));
-            }
-            previous = Some(entry.name.clone());
             let name = entry.name.as_bytes();
             let name_len =
                 u16::try_from(name.len()).map_err(|_| StorageError::Limit("archive filename"))?;

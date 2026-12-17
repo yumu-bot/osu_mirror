@@ -769,8 +769,9 @@ async fn create_directory(parent: &Path) -> Result<PathBuf, DownloadError> {
 
 fn check_size(limit: Option<u64>, actual: u64) -> Result<(), DownloadError> {
     if let Some(limit) = limit
-        && actual > limit {
-            return Err(DownloadError::SizeLimitExceeded { limit, actual });
-        }
+        && actual > limit
+    {
+        return Err(DownloadError::SizeLimitExceeded { limit, actual });
+    }
     Ok(())
 }

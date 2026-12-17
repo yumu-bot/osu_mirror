@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { api, formatApiError, beatmapFileUrl } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
-	import { formatBytes, formatDateTime, statusVariant } from '#lib/format';
+	import { formatBytes, formatDateTime, statusVariant, formatModeString } from '#lib/format';
 	import BeatmapPreviewDialog from '#lib/components/BeatmapPreviewDialog.svelte';
 	import * as Card from '#lib/components/ui/card';
 	import * as Tabs from '#lib/components/ui/tabs';
@@ -301,7 +301,7 @@
 										<div class="truncate text-sm font-medium">{bm.difficulty}</div>
 										<div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
 											<span class="font-mono">#{bm.beatmap_id}</span>
-											<Badge variant="outline" class="text-[10px]">{bm.mode}</Badge>
+											<Badge variant="outline" class="text-[10px]">{formatModeString(bm.mode)}</Badge>
 											<span class="font-mono">{formatBytes(bm.osu_size)}</span>
 										</div>
 									</div>
@@ -341,7 +341,7 @@
 										<Table.Row>
 											<Table.Cell class="font-mono text-xs">{bm.beatmap_id}</Table.Cell>
 											<Table.Cell class="font-medium">{bm.difficulty}</Table.Cell>
-											<Table.Cell><Badge variant="outline">{bm.mode}</Badge></Table.Cell>
+											<Table.Cell><Badge variant="outline">{formatModeString(bm.mode)}</Badge></Table.Cell>
 											<Table.Cell class="max-w-xs truncate text-xs text-muted-foreground">
 												{bm.background_path || '-'} / {bm.audio_path || '-'}
 											</Table.Cell>

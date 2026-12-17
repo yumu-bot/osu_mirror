@@ -3,6 +3,7 @@
 	import { api, formatApiError } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
 	import { formatBytes, formatDateTime, statusVariant } from '#lib/format';
+	import { loadPageState, savePageState } from '#lib/stores/pageState';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
 	import * as Dialog from '#lib/components/ui/dialog';
@@ -22,11 +23,30 @@
 	let error = $state('');
 	let feedback = $state('');
 
-	let kindFilter = $state('');
-	let stateFilter = $state('');
-	let setIdFilter = $state('');
-	let fromFilter = $state('');
-	let toFilter = $state('');
+	const STATE_KEY = 'jobs';
+	const saved = loadPageState(STATE_KEY, {
+		kindFilter: '',
+		stateFilter: '',
+		setIdFilter: '',
+		fromFilter: '',
+		toFilter: ''
+	});
+
+	let kindFilter = $state(saved.kindFilter);
+	let stateFilter = $state(saved.stateFilter);
+	let setIdFilter = $state(saved.setIdFilter);
+	let fromFilter = $state(saved.fromFilter);
+	let toFilter = $state(saved.toFilter);
+
+	function persistState() {
+		savePageState(STATE_KEY, {
+			kindFilter,
+			stateFilter,
+			setIdFilter,
+			fromFilter,
+			toFilter
+		});
+	}
 	let filters = $derived({
 		kind: kindFilter.trim() || undefined,
 		state: stateFilter || undefined,
@@ -58,6 +78,7 @@
 			error = 'Set ID 必须是正整数';
 			return;
 		}
+		persistState();
 		loading = true;
 		error = '';
 		const query = { ...filters, limit: 30, cursor };

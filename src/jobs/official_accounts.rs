@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     config::Config,
-    db::{Db, DbError, DownloadState, LeaseToken},
+    db::{Db, DownloadState, LeaseToken},
     http_client::{
         BoxFuture, DownloadError, DownloadFailure, OfficialAccount, OfficialAccountStore,
         OfficialDownloadState, OsuCookie, SourceStoreError,
@@ -100,7 +100,7 @@ impl OfficialAccountStore for OfficialAccountBridge {
                 ),
                 Err(error) => tracing::warn!(
                     account = %account_label,
-                    failure = db_failure_category(&error),
+                    failure = super::db_failure_category(&error),
                     "download session refresh failed"
                 ),
             }
@@ -252,19 +252,6 @@ pub(crate) fn download_failure_category(failure: &DownloadFailure) -> &'static s
         | DownloadError::ResumeUnsupported
         | DownloadError::ResourceChanged
         | DownloadError::InvalidResponse(_) => "download_invalid_response",
-    }
-}
-
-fn db_failure_category(error: &DbError) -> &'static str {
-    match error {
-        DbError::LeaseLost { .. } => "lease_lost",
-        DbError::SetDisabled(_) => "set_disabled",
-        DbError::PublishConflict { .. } => "publish_conflict",
-        DbError::QueueFull => "queue_full",
-        DbError::DedupConflict(_) => "dedup_conflict",
-        DbError::SetNotFound(_) => "set_not_found",
-        DbError::AccountNotFound(_) => "account_not_found",
-        _ => "database",
     }
 }
 

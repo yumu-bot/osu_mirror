@@ -4,6 +4,8 @@
 	import type { components } from '#lib/api/schema.d.ts';
 	import { formatBytes, formatDateTime, formatNumber, statusVariant } from '#lib/format';
 	import { auth } from '#lib/stores/auth.svelte';
+	import { loadPageState, savePageState } from '#lib/stores/pageState';
+	import PaginationBar from '#lib/components/PaginationBar.svelte';
 	import * as Card from '#lib/components/ui/card';
 	import * as Table from '#lib/components/ui/table';
 	import * as Dialog from '#lib/components/ui/dialog';
@@ -12,7 +14,7 @@
 	import { Label } from '#lib/components/ui/label';
 	import { Badge } from '#lib/components/ui/badge';
 	import { Checkbox } from '#lib/components/ui/checkbox';
-	import { Search, RefreshCw, Plus, Upload, ChevronLeft, ChevronRight } from '@lucide/svelte';
+	import { Search, RefreshCw, Plus, Upload } from '@lucide/svelte';
 
 	type BeatmapsetSummary = components['schemas']['BeatmapsetSummary'];
 	type CatalogPagination = components['schemas']['CatalogPagination'];
@@ -24,14 +26,36 @@
 	let error = $state('');
 	let feedback = $state('');
 
-	let keyword = $state('');
-	let source = $state('');
-	let readyFilter = $state('');
-	let disabledFilter = $state('');
-	let statusFilter = $state('');
-	let pageNum = $state(1);
-	let pageSize = $state(20);
-	let jumpPageInput = $state('');
+	const STATE_KEY = 'beatmapsets';
+	const saved = loadPageState(STATE_KEY, {
+		keyword: '',
+		source: '',
+		readyFilter: '',
+		disabledFilter: '',
+		statusFilter: '',
+		pageNum: 1,
+		pageSize: 20
+	});
+
+	let keyword = $state(saved.keyword);
+	let source = $state(saved.source);
+	let readyFilter = $state(saved.readyFilter);
+	let disabledFilter = $state(saved.disabledFilter);
+	let statusFilter = $state(saved.statusFilter);
+	let pageNum = $state(saved.pageNum);
+	let pageSize = $state(saved.pageSize);
+
+	function persistState() {
+		savePageState(STATE_KEY, {
+			keyword,
+			source,
+			readyFilter,
+			disabledFilter,
+			statusFilter,
+			pageNum,
+			pageSize
+		});
+	}
 
 	let selectedIds = $state<number[]>([]);
 	let batchLoading = $state(false);
@@ -60,6 +84,7 @@
 	}
 
 	async function load() {
+		persistState();
 		loading = true;
 		error = '';
 		const query: Record<string, unknown> = { page: pageNum, page_size: pageSize };
@@ -82,19 +107,6 @@
 		items = data.items;
 		pagination = data.pagination;
 		selectedIds = [];
-	}
-
-	function handleJumpPage(e: SubmitEvent) {
-		e.preventDefault();
-		const maxPage = Math.max(1, pagination?.total_pages ?? 1);
-		const target = Number(jumpPageInput.trim());
-		if (!Number.isInteger(target) || target < 1 || target > maxPage) {
-			error = `请输入 1 到 ${maxPage} 之间的页码`;
-			return;
-		}
-		pageNum = target;
-		jumpPageInput = '';
-		load();
 	}
 
 	async function batchHardDelete() {
@@ -478,64 +490,22 @@
 	</Card.Root>
 
 	{#if pagination}
-		<div class="flex flex-col gap-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-			<div class="flex flex-wrap items-center gap-2">
-				<span>共 {formatNumber(pagination.total)} 条 · 第 {pagination.page} / {Math.max(1, pagination.total_pages)} 页</span>
-				<select
-					class="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
-					bind:value={pageSize}
-					onchange={() => {
-						pageNum = 1;
-						load();
-					}}
-				>
-					<option value={10}>10 条/页</option>
-					<option value={20}>20 条/页</option>
-					<option value={50}>50 条/页</option>
-					<option value={100}>100 条/页</option>
-				</select>
-			</div>
-
-			<div class="flex flex-wrap items-center gap-2">
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pageNum <= 1 || loading}
-					onclick={() => {
-						pageNum -= 1;
-						load();
-					}}
-				>
-					<ChevronLeft class="size-4" />
-					上一页
-				</Button>
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pageNum >= pagination.total_pages || loading}
-					onclick={() => {
-						pageNum += 1;
-						load();
-					}}
-				>
-					下一页
-					<ChevronRight class="size-4" />
-				</Button>
-				<form onsubmit={handleJumpPage} class="flex items-center gap-1.5">
-					<Input
-						type="number"
-						min={1}
-						max={Math.max(1, pagination.total_pages)}
-						placeholder="页码"
-						class="h-8 w-16 px-2 text-xs"
-						bind:value={jumpPageInput}
-					/>
-					<Button type="submit" size="sm" variant="secondary" class="h-8 px-2.5 text-xs" disabled={loading}>
-						跳转
-					</Button>
-				</form>
-			</div>
-		</div>
+		<PaginationBar
+			{pagination}
+			{pageNum}
+			{pageSize}
+			{loading}
+			onPageChange={(p) => {
+				pageNum = p;
+				load();
+			}}
+			onPageSizeChange={(s) => {
+				pageSize = s;
+				pageNum = 1;
+				load();
+			}}
+			onError={(msg) => (error = msg)}
+		/>
 	{/if}
 </div>
 

@@ -187,3 +187,16 @@ impl Jobs {
         Ok(outcome)
     }
 }
+
+fn db_failure_category(error: &DbError) -> &'static str {
+    match error {
+        DbError::LeaseLost { .. } => "lease_lost",
+        DbError::SetDisabled(_) => "set_disabled",
+        DbError::PublishConflict { .. } => "publish_conflict",
+        DbError::QueueFull => "queue_full",
+        DbError::DedupConflict(_) => "dedup_conflict",
+        DbError::SetNotFound(_) => "set_not_found",
+        DbError::AccountNotFound(_) => "account_not_found",
+        _ => "database",
+    }
+}

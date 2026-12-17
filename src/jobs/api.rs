@@ -262,7 +262,12 @@ impl Jobs {
                                 OsuError::ServiceUnavailable { .. } | OsuError::Parsing { .. }
                             )
                         ) || matches!(&error, JobsError::Api(OsuError::Response {status,..}) if status.as_u16() == 429 || status.as_u16() == 503);
-                        tracing::warn!(sets = batch_sets, beatmaps = batch_maps, limited, "api batch query failed");
+                        tracing::warn!(
+                            sets = batch_sets,
+                            beatmaps = batch_maps,
+                            limited,
+                            "api batch query failed"
+                        );
                         self.mirror
                             .db
                             .record_api_event(event_id, ApiEventState::Failed)
@@ -414,58 +419,83 @@ impl Jobs {
         admin: bool,
         stop: &CancellationToken,
     ) -> Result<serde_json::Value, JobsError> {
+        let id = self.find_or_enqueue_query(job, kind, suffix, admin).await?;
+        self.wait_for_query(id, stop).await
+    }
+
+    async fn find_or_enqueue_query(
+        &self,
+        job: &JobLease,
+        kind: ApiQueryKind,
+        suffix: &str,
+        admin: bool,
+    ) -> Result<i64, JobsError> {
+        let key = match kind {
+            ApiQueryKind::BeatmapResolve => format!("resolve:{}", job.row.metadata["beatmap_id"]),
+            _ => format!("job:{}:{suffix}", job.row.id),
+        };
+        if let Some(query) = self.mirror.db.find_api_query(&key).await?
+            && can_reuse_query(&query)
+        {
+            return Ok(query.id);
+        }
+
+        let mut spec = ApiQuerySpec::new(kind, key);
+        spec.set_id = job.row.beatmapset_id;
+        spec.job_id = Some(job.row.id);
+        spec.beatmap_id = job.row.metadata.get("beatmap_id").and_then(|v| v.as_i64());
+        spec.metadata = job.row.metadata.clone();
+        if kind == ApiQueryKind::SetLookup
+            && suffix.starts_with("pre:")
+            && job.row.kind == JobKind::CheckUpdate
+            && let Some(set_id) = job.row.beatmapset_id
+        {
+            self.add_batch_metadata(set_id, &mut spec.metadata).await?;
+        }
+
         // claim 已把 attempts 加一, 首次执行时为 1, 之后的重试不再享受管理员额度豁免.
-        let admin = admin && job.row.attempts <= 1;
-        let key = if kind == ApiQueryKind::BeatmapResolve {
-            format!("resolve:{}", job.row.metadata["beatmap_id"])
+        spec.priority = if admin && job.row.attempts <= 1 {
+            100
         } else {
-            format!("job:{}:{suffix}", job.row.id)
+            0
         };
-        let id = match self.mirror.db.find_api_query(&key).await? {
-            Some(query)
-                if query.state != ApiQueryState::Failed
-                    && query.state != ApiQueryState::Cancelled
-                    && !(query.state == ApiQueryState::Done
-                        && query
-                            .known_missing_until
-                            .is_some_and(|until| until <= Utc::now())) =>
-            {
-                query.id
-            }
-            _ => {
-                let mut spec = ApiQuerySpec::new(kind, key);
-                spec.set_id = job.row.beatmapset_id;
-                spec.job_id = Some(job.row.id);
-                spec.beatmap_id = job.row.metadata.get("beatmap_id").and_then(|v| v.as_i64());
-                spec.metadata = job.row.metadata.clone();
-                if kind == ApiQueryKind::SetLookup
-                    && suffix.starts_with("pre:")
-                    && job.row.kind == JobKind::CheckUpdate
-                    && let Some(set_id) = job.row.beatmapset_id
-                {
-                    let ids = self.mirror.db.list_active_beatmap_ids(set_id).await?;
-                    // 仅当该 set 的难度数在 1..=50 之间时走 getBeatmaps 拼批; 超过 50 走 beatmapset 接口.
-                    if !ids.is_empty() && ids.len() <= MAX_BATCH_BEATMAPS {
-                        if let Some(obj) = spec.metadata.as_object_mut() {
-                            obj.insert("beatmap_ids".into(), serde_json::json!(ids));
-                            if let Some(set) = self.mirror.db.get_set(set_id).await? {
-                                if let Some(updated) = set.last_updated {
-                                    obj.insert(
-                                        "last_updated".into(),
-                                        serde_json::json!(updated.to_rfc3339()),
-                                    );
-                                }
-                                if let Some(sb) = set.metadata.get("storyboard").and_then(|v| v.as_bool()) {
-                                    obj.insert("storyboard".into(), serde_json::json!(sb));
-                                }
-                            }
-                        }
-                    }
-                }
-                spec.priority = if admin { 100 } else { 0 };
-                self.mirror.db.enqueue_api_query(&spec).await?.job_id
-            }
+        Ok(self.mirror.db.enqueue_api_query(&spec).await?.job_id)
+    }
+
+    async fn add_batch_metadata(
+        &self,
+        set_id: i64,
+        metadata: &mut serde_json::Value,
+    ) -> Result<(), JobsError> {
+        let ids = self.mirror.db.list_active_beatmap_ids(set_id).await?;
+        if !(1..=MAX_BATCH_BEATMAPS).contains(&ids.len()) {
+            return Ok(());
+        }
+        let Some(obj) = metadata.as_object_mut() else {
+            return Ok(());
         };
+        obj.insert("beatmap_ids".into(), serde_json::json!(ids));
+
+        let Some(set) = self.mirror.db.get_set(set_id).await? else {
+            return Ok(());
+        };
+        if let Some(updated) = set.last_updated {
+            obj.insert(
+                "last_updated".into(),
+                serde_json::json!(updated.to_rfc3339()),
+            );
+        }
+        if let Some(storyboard) = set.metadata.get("storyboard").and_then(|v| v.as_bool()) {
+            obj.insert("storyboard".into(), serde_json::json!(storyboard));
+        }
+        Ok(())
+    }
+
+    async fn wait_for_query(
+        &self,
+        id: i64,
+        stop: &CancellationToken,
+    ) -> Result<serde_json::Value, JobsError> {
         loop {
             let query = self
                 .mirror
@@ -474,26 +504,16 @@ impl Jobs {
                 .await?
                 .ok_or_else(|| JobsError::Invalid("query disappeared".into()))?;
             match query.state {
-                ApiQueryState::Done => {
-                    if query
-                        .known_missing_until
-                        .is_some_and(|until| until > Utc::now())
-                    {
-                        return Err(JobsError::Api(OsuError::NotFound));
-                    }
-                    return Ok(serde_json::from_str(
-                        query
-                            .result_summary
-                            .as_deref()
-                            .ok_or_else(|| JobsError::Invalid("query has no result".into()))?,
-                    )?);
-                }
+                ApiQueryState::Done => return query_result(&query),
                 ApiQueryState::Failed | ApiQueryState::Cancelled => {
                     return Err(JobsError::QueryFailed);
                 }
-                _ => {}
+                ApiQueryState::Queued | ApiQueryState::Running => {}
             }
-            tokio::select! {_ = stop.cancelled() => return Err(JobsError::Cancelled), _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}}
+            tokio::select! {
+                _ = stop.cancelled() => return Err(JobsError::Cancelled),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+            }
         }
     }
 
@@ -521,4 +541,28 @@ impl Jobs {
             .await?;
         Ok(serde_json::from_value(value)?)
     }
+}
+
+fn can_reuse_query(query: &ApiQueryRow) -> bool {
+    match query.state {
+        ApiQueryState::Queued | ApiQueryState::Running => true,
+        ApiQueryState::Failed | ApiQueryState::Cancelled => false,
+        ApiQueryState::Done => query
+            .known_missing_until
+            .is_none_or(|until| until > Utc::now()),
+    }
+}
+
+fn query_result(query: &ApiQueryRow) -> Result<serde_json::Value, JobsError> {
+    if query
+        .known_missing_until
+        .is_some_and(|until| until > Utc::now())
+    {
+        return Err(JobsError::Api(OsuError::NotFound));
+    }
+    let summary = query
+        .result_summary
+        .as_deref()
+        .ok_or_else(|| JobsError::Invalid("query has no result".into()))?;
+    Ok(serde_json::from_str(summary)?)
 }

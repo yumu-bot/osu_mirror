@@ -635,14 +635,19 @@ async fn file_download(
     let ttl = lease_ttl(&state.jobs);
     let guard =
         ReadGuard::begin(mirror, ttl, state.shutdown.clone(), state.cleanup.clone()).await?;
-    let file = match mirror.beatmap_file(guard.token(), beatmap_id, name, ttl).await {
+    let file = match mirror
+        .beatmap_file(guard.token(), beatmap_id, name, ttl)
+        .await
+    {
         Ok(file) => file,
         Err(MirrorError::Unavailable) => {
             guard.finish().await;
-            return Err(
-                classify_beatmap_unavailable(&state.jobs, beatmap_id, ResourceLookup::File(name))
-                    .await,
-            );
+            return Err(classify_beatmap_unavailable(
+                &state.jobs,
+                beatmap_id,
+                ResourceLookup::File(name),
+            )
+            .await);
         }
         Err(err) => {
             guard.finish().await;

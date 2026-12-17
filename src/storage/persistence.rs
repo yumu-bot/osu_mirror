@@ -119,7 +119,7 @@ impl Storage {
                 token,
                 BlobRefKind::Import,
                 retention,
-                std::slice::from_ref(&file.hash),
+                vec![file.hash.as_str()],
             )
             .await?;
             self.publish_file(db, token, &digest, &directory.join(index.to_string()))
