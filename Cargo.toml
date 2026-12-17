@@ -5,13 +5,13 @@ edition = "2024"
 rust-version = "1.100"
 
 [profile.release]
-lto = "off"
-opt-level = 0
-debug = false
+lto = "thin"
+opt-level = 3
+debug = 1
 strip = "none"
 panic = "unwind"
-incremental = true
-codegen-units = 256
+ncremental = false
+codegen-units = 16
 
 [dependencies]
 # 异步运行时
