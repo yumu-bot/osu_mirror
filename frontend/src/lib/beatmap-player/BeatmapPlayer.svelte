@@ -282,7 +282,7 @@
 			<div
 				class="absolute inset-0 flex items-center justify-center bg-black/60 text-sm text-white"
 			>
-				正在初始化 WASM 并加载谱面...
+				正在加载谱面...
 			</div>
 		{:else if player.status === 'buffering'}
 			<div

@@ -370,7 +370,7 @@
 								</div>
 
 								<div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-									<span>使用全局播放器播放，关闭弹窗后可在右下角继续控制</span>
+									<span></span>
 									<div class="flex items-center gap-1.5">
 										<Button
 											variant="ghost"
