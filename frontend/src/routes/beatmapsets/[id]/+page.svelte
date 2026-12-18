@@ -2,10 +2,11 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, formatApiError, beatmapFileUrl } from '#lib/api/client';
+	import { api, formatApiError, beatmapFileUrl, beatmapOsuUrl, beatmapAudioUrl } from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
 	import { formatBytes, formatDateTime, statusVariant, formatModeString } from '#lib/format';
 	import BeatmapPreviewDialog from '#lib/components/BeatmapPreviewDialog.svelte';
+	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
 	import * as Card from '#lib/components/ui/card';
 	import * as Tabs from '#lib/components/ui/tabs';
 	import * as Dialog from '#lib/components/ui/dialog';
@@ -52,6 +53,8 @@
 
 	let previewBeatmap = $state<BeatmapListView | null>(null);
 	let previewOpen = $state(false);
+	let playerBeatmap = $state<BeatmapListView | null>(null);
+	let playerOpen = $state(false);
 
 	const representativeBeatmapId = $derived(beatmaps.find((b) => b.beatmap_id > 0)?.beatmap_id ?? null);
 
@@ -176,6 +179,11 @@
 	function openBeatmapPreview(bm: BeatmapListView) {
 		previewBeatmap = bm;
 		previewOpen = true;
+	}
+
+	function openBeatmapPlayer(bm: BeatmapListView) {
+		playerBeatmap = bm;
+		playerOpen = true;
 	}
 
 	function fileIcon(role: string) {
@@ -305,10 +313,16 @@
 											<span class="font-mono">{formatBytes(bm.osu_size)}</span>
 										</div>
 									</div>
-									<Button size="sm" variant="outline" onclick={() => openBeatmapPreview(bm)} class="shrink-0 gap-1">
-										<Eye class="size-3.5" />
-										预览
-									</Button>
+									<div class="flex shrink-0 items-center gap-1.5">
+										<Button size="sm" variant="outline" onclick={() => openBeatmapPreview(bm)} class="gap-1">
+											<FileText class="size-3.5" />
+											文件
+										</Button>
+										<Button size="sm" variant="outline" onclick={() => openBeatmapPlayer(bm)} class="gap-1">
+											<Eye class="size-3.5" />
+											预览
+										</Button>
+									</div>
 								</Card.Content>
 							</Card.Root>
 						{/each}
@@ -347,10 +361,16 @@
 											</Table.Cell>
 											<Table.Cell class="text-right font-mono text-xs">{formatBytes(bm.osu_size)}</Table.Cell>
 											<Table.Cell class="text-right">
-												<Button size="sm" variant="outline" onclick={() => openBeatmapPreview(bm)} class="gap-1.5">
-													<Eye class="size-3.5" />
-													预览
-												</Button>
+												<div class="inline-flex items-center gap-1.5">
+													<Button size="sm" variant="outline" onclick={() => openBeatmapPreview(bm)} class="gap-1.5">
+														<FileText class="size-3.5" />
+														文件
+													</Button>
+													<Button size="sm" variant="outline" onclick={() => openBeatmapPlayer(bm)} class="gap-1.5">
+														<Eye class="size-3.5" />
+														预览
+													</Button>
+												</div>
 											</Table.Cell>
 										</Table.Row>
 									{/each}
@@ -443,3 +463,13 @@
 </Dialog.Root>
 
 <BeatmapPreviewDialog bind:open={previewOpen} beatmap={previewBeatmap} initialFiles={files} />
+
+<BeatmapPlayerDialog
+	bind:open={playerOpen}
+	title={playerBeatmap
+		? `${detail?.title || playerBeatmap.set_title || '谱面预览'} [${playerBeatmap.difficulty}]`
+		: '谱面预览'}
+	description={playerBeatmap ? `Beatmap #${playerBeatmap.beatmap_id}` : undefined}
+	osuUrl={playerBeatmap ? beatmapOsuUrl(playerBeatmap.beatmap_id) : undefined}
+	audioUrl={playerBeatmap?.audio_path ? beatmapAudioUrl(playerBeatmap.beatmap_id) : undefined}
+/>

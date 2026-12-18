@@ -6,6 +6,7 @@
       "name": "frontend",
       "dependencies": {
         "@lucide/svelte": "^1.91.0",
+        "@your-scope/osu-preview": "file:../../osu-beatmap-preview/crates/osu-beatmap-preview-wasm-lite/pkg/osu-preview-1.6.2.tgz",
         "clsx": "^2.1.1",
         "mode-watcher": "^1.1.0",
         "openapi-fetch": "^0.17.0",
@@ -145,6 +146,8 @@
     "@tailwindcss/vite": ["@tailwindcss/vite@4.3.5", "", { "dependencies": { "@tailwindcss/node": "4.3.5", "@tailwindcss/oxide": "4.3.5", "tailwindcss": "4.3.5" }, "peerDependencies": { "vite": "^5.2.0 || ^6 || ^7 || ^8" } }, "sha512-BCNiY0a1ZjdOHVqw7kyb7U72BwfMF3dfUuN+tQsLWky/J5JOI/r7abibglXfygrZhVO/3u3V+E25kkKTeMkXaQ=="],
 
     "@types/estree": ["@types/estree@1.0.11", "", {}, "sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg=="],
+
+    "@your-scope/osu-preview": ["@your-scope/osu-preview@../../osu-beatmap-preview/crates/osu-beatmap-preview-wasm-lite/pkg/osu-preview-1.6.2.tgz", {}, "sha512-8jyVQ4bBUX7ptTHhGhqcHfVRd4uIhthD1f0NjM3vrJ2ZtsDbzwNKMnuKn3pQF0e/3u4PP0B2tT3H4FdGasF6yw=="],
 
     "acorn": ["acorn@8.19.2", "", { "bin": { "acorn": "bin/acorn" } }, "sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA=="],
 

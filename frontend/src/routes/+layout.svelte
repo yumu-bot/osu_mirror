@@ -5,6 +5,7 @@
 	import { auth } from '#lib/stores/auth.svelte';
 	import { api, formatApiError } from '#lib/api/client';
 	import { Button } from '#lib/components/ui/button';
+	import GlobalAudioPlayer from '#lib/components/GlobalAudioPlayer.svelte';
 	import { Input } from '#lib/components/ui/input';
 	import { Label } from '#lib/components/ui/label';
 	import * as Card from '#lib/components/ui/card';
@@ -239,4 +240,5 @@
 			</main>
 		</div>
 	</div>
+	<GlobalAudioPlayer />
 {/if}
