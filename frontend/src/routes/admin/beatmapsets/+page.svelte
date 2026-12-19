@@ -70,6 +70,7 @@
 	let uploadSetId = $state('');
 	let uploadFiles = $state<FileList | null>(null);
 	let uploadLoading = $state(false);
+	let uploadProgress = $state(0);
 
 	function handleUploadFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
@@ -207,6 +208,7 @@
 
 	async function handleUploadSubmit(e: SubmitEvent) {
 		e.preventDefault();
+		if (uploadLoading) return;
 		const setId = Number(uploadSetId.trim());
 		if (!Number.isInteger(setId) || setId <= 0) {
 			error = '请输入有效的 Beatmapset ID';
@@ -217,19 +219,26 @@
 			error = '请选择一个 .osz 文件';
 			return;
 		}
+		uploadProgress = 0;
 		uploadLoading = true;
 		error = '';
 		try {
-			const res = await fetch(`/api/admin/uploads?set_id=${encodeURIComponent(setId)}`, {
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${auth.token}`,
-					'Content-Type': 'application/octet-stream'
-				},
-				body: file
+			const res = new XMLHttpRequest();
+			res.open('POST', `/api/admin/uploads?set_id=${encodeURIComponent(setId)}`);
+			res.setRequestHeader('Authorization', `Bearer ${auth.token}`);
+			res.setRequestHeader('Content-Type', 'application/octet-stream');
+			res.responseType = 'json';
+			res.upload.onprogress = ({ loaded, total }) => {
+				uploadProgress = Math.min(99, Math.floor((loaded / (total || file.size)) * 100));
+			};
+			res.upload.onload = () => (uploadProgress = 100);
+			await new Promise<void>((resolve, reject) => {
+				res.onload = () => resolve();
+				res.onerror = res.onabort = () => reject(new Error('上传请求失败'));
+				res.send(file);
 			});
-			const body = await res.json().catch(() => ({}));
-			if (!res.ok) {
+			const body = res.response ?? {};
+			if (res.status < 200 || res.status >= 300) {
 				error = formatApiError(body, `上传失败 (${res.status})`);
 			} else {
 				uploadDialogOpen = false;
@@ -560,19 +569,31 @@
 		<form onsubmit={handleUploadSubmit} class="space-y-4">
 			<div class="space-y-2">
 				<Label for="osz-file">.osz 文件</Label>
-				<Input id="osz-file" type="file" accept=".osz" bind:files={uploadFiles} onchange={handleUploadFileChange} />
+				<Input id="osz-file" type="file" accept=".osz" disabled={uploadLoading} bind:files={uploadFiles} onchange={handleUploadFileChange} />
 			</div>
 			<div class="space-y-2">
 				<Label for="upload-set-id">Beatmapset ID</Label>
 				<Input
 					id="upload-set-id"
+					disabled={uploadLoading}
 					type="number"
 					placeholder="选择文件后自动提取，也可手动填写"
 					bind:value={uploadSetId}
 				/>
 			</div>
+			{#if uploadLoading}
+				<div class="space-y-2">
+					<div class="flex justify-between text-sm text-muted-foreground">
+						<span>{uploadProgress === 100 ? '等待服务器响应' : '正在上传'}</span>
+						<span class="tabular-nums">{uploadProgress}%</span>
+					</div>
+					<div role="progressbar" aria-label="文件上传进度" aria-valuenow={uploadProgress} class="h-2 overflow-hidden rounded-full bg-muted">
+						<div class="h-full rounded-full bg-primary transition-[width]" style:width="{uploadProgress}%"></div>
+					</div>
+				</div>
+			{/if}
 			<Dialog.Footer>
-				<Button type="button" variant="outline" onclick={() => (uploadDialogOpen = false)}>取消</Button>
+				<Button type="button" variant="outline" onclick={() => (uploadDialogOpen = false)}>{uploadLoading ? '隐藏' : '取消'}</Button>
 				<Button type="submit" disabled={uploadLoading}>{uploadLoading ? '上传中...' : '开始上传'}</Button>
 			</Dialog.Footer>
 		</form>
