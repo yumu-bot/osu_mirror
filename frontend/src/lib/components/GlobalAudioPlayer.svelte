@@ -1,6 +1,10 @@
 <script lang="ts">
 	import { globalAudio } from '#lib/stores/globalAudio.svelte';
+	import { publicThumbnailUrl } from '#lib/publicBeatmap';
 	import { Play, Pause, Volume2, VolumeX, X, Music } from '@lucide/svelte';
+
+	const bid = $derived(globalAudio.src?.match(/^\/api\/beatmaps\/(\d+)\/audio$/)?.[1]);
+	const cover = $derived(bid ? publicThumbnailUrl(Number(bid)) : null);
 
 	function formatTime(sec: number): string {
 		if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -13,14 +17,29 @@
 {#if globalAudio.visible && globalAudio.src}
 	<aside
 		aria-label="全局音频试听"
+		style:background-image={cover
+			? `linear-gradient(105deg, #19181df5, #19181dbd 48%, #19181d66), url('${cover}')`
+			: undefined}
+		style:background-size="cover"
+		style:background-position="center"
 		class="fixed right-4 bottom-4 left-4 z-40 rounded-2xl border border-white/10 bg-[#232229]/95 p-3.5 text-zinc-100 shadow-2xl shadow-black/50 backdrop-blur-md [color-scheme:dark] sm:left-auto sm:w-84"
 	>
 		<div class="flex items-start justify-between gap-2.5">
 			<div class="flex min-w-0 items-center gap-2.5">
 				<div
-					class="flex size-9 shrink-0 items-center justify-center rounded-xl border border-pink-400/30 bg-pink-500/15 text-pink-300"
+					class="relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-pink-400/30 bg-pink-500/15 text-pink-300"
 				>
 					<Music class="size-4" />
+					{#if cover}
+						{#key cover}
+							<img
+								src={cover}
+								alt=""
+								class="absolute inset-0 size-full object-cover opacity-0"
+								onload={(event) => (event.currentTarget.style.opacity = '1')}
+							/>
+						{/key}
+					{/if}
 				</div>
 				<div class="min-w-0">
 					<div class="truncate text-xs font-semibold text-zinc-100">

@@ -1,7 +1,9 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
+	import { afterNavigate, goto, snapshot } from '$app/navigation';
+	import { navigating, page } from '$app/state';
+	import { tick, untrack } from 'svelte';
 	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
+	import { beatmapBackgroundUrl } from '#lib/api/client';
 	import {
 		formatMode,
 		isPreviewModeSupported,
@@ -19,9 +21,11 @@
 		ArrowLeft,
 		Download,
 		Eye,
+		Image as ImageIcon,
 		Music,
 		Pause,
-		Play
+		Play,
+		X
 	} from '@lucide/svelte';
 
 	type BeatmapsetInfo = components['schemas']['BeatmapsetInfo'];
@@ -39,7 +43,27 @@
 	let selectedMode = $state<number | null>(null);
 	let coverFailedBid = $state<number | null>(null);
 	let playerOpen = $state(false);
+	let backgroundDialog: HTMLDialogElement;
+	let backgroundSrc = $state('');
+	let backgroundStatus = $state<'loading' | 'ready' | 'failed'>('loading');
 	let previewBeatmap = $state<BeatmapInfo | null>(null);
+	let fromList = $state(false);
+	const traversing = $derived(navigating.type === 'popstate');
+
+	afterNavigate(({ from, type }) => {
+		if (type === 'popstate' || from?.url.pathname === page.url.pathname) return;
+		fromList = from?.url.pathname === '/' || from?.url.pathname === '/beatmapsets';
+	});
+
+	snapshot({
+		capture: () => $state.snapshot({ detail, selectedMode, coverFailedBid, fromList, y: window.scrollY }),
+		restore: (saved) => {
+			({ detail, selectedMode, coverFailedBid, fromList } = saved);
+			loading = !detail;
+			errorMessage = '';
+			void tick().then(() => window.scrollTo(0, saved.y));
+		}
+	});
 
 	// 同步浏览器 hash（含直接访问 #osu/67890 与手动修改 hash）
 	$effect(() => {
@@ -113,6 +137,7 @@
 
 	$effect(() => {
 		const targetSid = sid;
+		if (traversing || untrack(() => detail?.id) === targetSid) return;
 		selectedMode = null;
 		coverFailedBid = null;
 		playerOpen = false;
@@ -212,6 +237,40 @@
 	}
 </script>
 
+<dialog
+	bind:this={backgroundDialog}
+	onclose={() => (backgroundSrc = '')}
+	aria-label="谱面背景图"
+	class="m-auto w-fit max-w-[94vw] rounded-2xl border border-white/10 bg-[#232229] text-zinc-100 shadow-2xl backdrop:bg-black/80"
+>
+	<div class="flex items-center justify-between gap-6 p-3">
+		<h2 class="ml-1 font-medium">背景图</h2>
+		{#if backgroundStatus === 'ready'}
+			<a class="primary ml-auto text-sm" href={backgroundSrc} download>
+				<Download size={17} />下载原图
+			</a>
+		{/if}
+		<button class="cursor-pointer rounded-lg p-2 hover:bg-white/10" aria-label="关闭" onclick={() => backgroundDialog.close()}>
+			<X size={18} />
+		</button>
+	</div>
+	{#if backgroundSrc}
+		{#if backgroundStatus !== 'ready'}
+			<p role="status" class="p-10 text-center text-sm text-zinc-300">
+				{backgroundStatus === 'failed' ? '背景图加载失败, 请稍后重试' : '正在加载原图...'}
+			</p>
+		{/if}
+		<img
+			src={backgroundSrc}
+			alt="谱面背景图"
+			class="mx-auto max-h-[78dvh] object-contain"
+			class:hidden={backgroundStatus !== 'ready'}
+			onload={() => (backgroundStatus = 'ready')}
+			onerror={() => (backgroundStatus = 'failed')}
+		/>
+	{/if}
+</dialog>
+
 <svelte:head>
 	<title>{detail ? `${detail.title} - osu! 谱面站` : '谱面集详情 - osu! 谱面站'}</title>
 </svelte:head>
@@ -220,6 +279,11 @@
 	<div class="flex items-center justify-between gap-3">
 		<a
 			href={video ? '/beatmapsets' : '/beatmapsets?video=false'}
+			onclick={(event) => {
+				if (!fromList || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+				event.preventDefault();
+				history.back();
+			}}
 			class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#232229] px-3.5 py-2 text-sm text-zinc-300 transition-colors hover:border-pink-400/40 hover:text-pink-200"
 		>
 			<ArrowLeft class="size-4" />
@@ -304,7 +368,6 @@
 						</p>
 					</div>
 
-					<!-- 主操作栏：下载 / 包含视频 / 试听音频 / 在线预览谱面 -->
 					<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
 						<a
 							class="primary w-full sm:w-auto"
@@ -330,6 +393,19 @@
 									<Play size={17} />
 									<span>试听音频</span>
 								{/if}
+							</button>
+
+							<button
+								type="button"
+								onclick={() => {
+									if (!activeBeatmap) return;
+									backgroundStatus = 'loading';
+									backgroundSrc = beatmapBackgroundUrl(activeBeatmap.beatmap_id);
+									backgroundDialog.showModal();
+								}}
+								class="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#292830]/90 px-4 py-2.5 text-sm font-medium text-zinc-100 transition-colors hover:border-pink-400/50 hover:bg-[#32313b] sm:w-auto"
+							>
+								<ImageIcon size={17} />背景图
 							</button>
 
 							<button
@@ -455,9 +531,6 @@
 										: 'text-zinc-400'}"
 								>
 									<span class="font-mono">BID {bm.beatmap_id}</span>
-									{#if isSelected}
-										<span class="font-medium text-pink-300">当前选中</span>
-									{/if}
 								</div>
 							</button>
 						{/each}

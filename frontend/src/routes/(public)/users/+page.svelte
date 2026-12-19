@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { snapshot } from '$app/navigation';
+	import { tick } from 'svelte';
 	import { formatBytes } from '#lib/format';
 	import { MODE_LABELS, formatMode } from '#lib/publicBeatmap';
 	import {
@@ -49,6 +51,21 @@
 
 	let resolveAbort: AbortController | null = null;
 	let queryGeneration = 0;
+
+	snapshot({
+		capture: () => $state.snapshot({
+			userInput, inputError, kind, mode, limit, video, resolveError, resolved,
+			autoDownloadNotice, detailsOpen, packStates, y: window.scrollY
+		}),
+		restore: (saved) => {
+			({ userInput, inputError, kind, mode, limit, video, resolveError, resolved,
+				autoDownloadNotice, detailsOpen, packStates } = saved);
+			for (const [id, state] of Object.entries(packStates)) {
+				if (state.status === 'creating') delete packStates[Number(id)];
+			}
+			void tick().then(() => window.scrollTo(0, saved.y));
+		}
+	});
 
 	$effect(() => {
 		return () => {

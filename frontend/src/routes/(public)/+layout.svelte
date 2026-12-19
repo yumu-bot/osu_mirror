@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { goto, snapshot } from '$app/navigation';
 	import { page } from '$app/state';
 	import GlobalAudioPlayer from '#lib/components/GlobalAudioPlayer.svelte';
 	import { parseSearch } from '#lib/publicSearch';
@@ -15,12 +15,17 @@
 		query ?? (activeSid ? `s:${activeSid}` : (page.url.searchParams.get('bid') ?? ''))
 	);
 	let input = $derived(initial);
-	let keyword = $derived(query !== null && parseSearch(query).kind !== 'keyword');
 	let invalid = $state(false);
+	snapshot({
+		capture: () => ({ input, invalid }),
+		restore: (saved) => {
+			({ input, invalid } = saved);
+		}
+	});
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
-		const result = keyword ? { kind: 'keyword' as const, q: input.trim() } : parseSearch(input);
+		const result = parseSearch(input);
 		invalid = result.kind === 'invalid';
 		if (result.kind === 'invalid') return;
 		const params = new URLSearchParams();
@@ -59,16 +64,12 @@
 				<div class="flex gap-2">
 					<input
 						aria-label="搜索谱面"
-						placeholder="BID, s:谱面集ID, osu! 链接或关键词"
+						placeholder="BID, SID, osu! 链接或关键词"
 						bind:value={input}
 						oninput={() => (invalid = false)}
 						class="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#292830] px-4 py-3 outline-pink-400"
 					/>
 					<button class="primary"><Search size={18} />搜索</button>
-				</div>
-				<div class="mt-3 flex flex-wrap gap-4 text-sm text-zinc-300">
-					<label><input type="checkbox" bind:checked={keyword} /> 强制关键词搜索</label>
-					{#if !keyword}<span>纯数字按 BID 查询</span>{/if}
 				</div>
 				{#if invalid}<p role="alert" class="mt-3 text-pink-300">
 						请输入有效的正整数 ID 或 osu.ppy.sh 谱面链接

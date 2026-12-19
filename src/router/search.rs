@@ -52,6 +52,11 @@ pub(super) async fn search(
     {
         return Err(WebError::BadRequest("invalid search parameters".into()));
     }
+    let numeric_id = q
+        .parse::<u32>()
+        .ok()
+        .filter(|&id| id != 0 && !q.starts_with('+'))
+        .map(i64::from);
     let mut items = sqlx::query_as::<_, Card>(
         r#"SELECT s.official_set_id AS sid, coalesce(s.title_override, s.title) AS title,
                   coalesce(s.artist_override, s.artist) AS artist,
@@ -64,20 +69,25 @@ pub(super) async fn search(
                FROM beatmaps WHERE set_id = s.id AND active
                  AND ($2::smallint IS NULL OR mode = $2)
                  AND ($3::bigint IS NULL OR beatmap_id = $3)
-               ORDER BY has_background DESC, beatmap_id LIMIT 1
+               ORDER BY (beatmap_id = $6::bigint) DESC, has_background DESC, beatmap_id LIMIT 1
            ) b ON true
            WHERE s.ready AND s.disabled_at IS NULL
              AND ($3::bigint IS NULL OR s.id = (SELECT set_id FROM beatmaps WHERE beatmap_id = $3))
-             AND ($1 = '' OR strpos(lower(coalesce(s.title_override, s.title)), lower($1)) > 0
+             AND ($1 = '' OR s.official_set_id = $6
+                  OR s.id = (SELECT set_id FROM beatmaps WHERE beatmap_id = $6 AND active
+                             AND ($2 IS NULL OR mode = $2))
+                  OR strpos(lower(coalesce(s.title_override, s.title)), lower($1)) > 0
                   OR strpos(lower(coalesce(s.artist_override, s.artist)), lower($1)) > 0
                   OR strpos(lower(coalesce(s.creator_override, s.creator)), lower($1)) > 0)
-           ORDER BY s.updated_at DESC, s.id DESC LIMIT $4 OFFSET $5"#,
+           ORDER BY CASE WHEN b.beatmap_id = $6 THEN 0 WHEN s.official_set_id = $6 THEN 1 ELSE 2 END,
+                    s.updated_at DESC, s.id DESC LIMIT $4 OFFSET $5"#,
     )
     .bind(q)
     .bind(query.mode)
     .bind(query.bid.map(i64::from))
     .bind(PAGE_SIZE as i64 + 1)
     .bind(i64::from(page - 1) * PAGE_SIZE as i64)
+    .bind(numeric_id)
     .fetch_all(&state.jobs.mirror.db.pool)
     .await?;
     let has_more = items.len() > PAGE_SIZE;

@@ -14,7 +14,7 @@ export function parseSearch(input: string):
 	| { kind: 'invalid' } {
 	const q = input.trim();
 	const invalid = { kind: 'invalid' } as const;
-	if (/^\d+$/.test(q) || /^[bs]:\d+$/i.test(q)) {
+	if (/^[bs]:\d+$/i.test(q)) {
 		const id = parseId(q.replace(/^[bs]:/i, ''));
 		if (id === null) return invalid;
 		return q.startsWith('s:') || q.startsWith('S:') ? { kind: 'sid', sid: id } : { kind: 'bid', bid: id };

@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { page } from '$app/state';
+	import { snapshot } from '$app/navigation';
+	import { navigating, page } from '$app/state';
+	import { tick, untrack } from 'svelte';
 	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
 	import {
 		MODE_LABELS,
@@ -90,7 +92,18 @@
 		return `/api/beatmapsets?${query}`;
 	});
 
+	let loadedUrl = $state('');
+	const traversing = $derived(navigating.type === 'popstate');
+	snapshot({
+		capture: () => $state.snapshot({ loadedUrl, items, more, message, missing, cardVideo, failedThumbBids, y: window.scrollY }),
+		restore: (saved) => {
+			({ loadedUrl, items, more, message, missing, cardVideo, failedThumbBids } = saved);
+			void tick().then(() => window.scrollTo(0, saved.y));
+		}
+	});
+
 	async function load(url: string, signal: AbortSignal) {
+		loadedUrl = '';
 		message = '正在查询...';
 		missing = false;
 		more = false;
@@ -109,6 +122,7 @@
 			const data = (await response.json()) as SearchResponse;
 			if (signal.aborted) return;
 			message = '';
+			loadedUrl = url;
 			items = data.items;
 			more = data.has_more;
 			if (!data.items.length) {
@@ -121,8 +135,10 @@
 	}
 
 	$effect(() => {
+		if (traversing || endpoint === untrack(() => loadedUrl)) return;
 		const controller = new AbortController();
 		if (bid !== null && parsePositiveU32(bid) === null) {
+			loadedUrl = '';
 			message = 'ID 无效';
 			missing = false;
 			items = [];
