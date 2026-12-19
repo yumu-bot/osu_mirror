@@ -1,0 +1,103 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import GlobalAudioPlayer from '#lib/components/GlobalAudioPlayer.svelte';
+	import { parseSearch } from '#lib/publicSearch';
+	import { globalAudio } from '#lib/stores/globalAudio.svelte';
+	import { Disc3, Search } from '@lucide/svelte';
+
+	let { children } = $props();
+	const query = $derived(page.url.searchParams.get('q'));
+	const activeSid = $derived(
+		page.url.pathname.startsWith('/beatmapsets/') ? page.params.id : undefined
+	);
+	const initial = $derived(
+		query ?? (activeSid ? `s:${activeSid}` : (page.url.searchParams.get('bid') ?? ''))
+	);
+	let input = $derived(initial);
+	let keyword = $derived(query !== null && parseSearch(query).kind !== 'keyword');
+	let invalid = $state(false);
+
+	function submit(event: SubmitEvent) {
+		event.preventDefault();
+		const result = keyword ? { kind: 'keyword' as const, q: input.trim() } : parseSearch(input);
+		invalid = result.kind === 'invalid';
+		if (result.kind === 'invalid') return;
+		const params = new URLSearchParams();
+		if (result.kind === 'keyword' && result.q) params.set('q', result.q);
+		if (result.kind !== 'keyword' && result.bid) params.set('bid', String(result.bid));
+		const path = result.kind === 'sid' ? `/beatmapsets/${result.sid}` : '/beatmapsets';
+		goto(params.size ? `${path}?${params}` : path);
+	}
+</script>
+
+<div class="site min-h-screen bg-[#19181d] text-zinc-100">
+	<header class="border-b border-white/10 bg-[#232229]">
+		<nav class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-8 gap-y-2 px-5 py-4">
+			<a href="/" class="flex items-center gap-2 text-lg font-bold"
+				><Disc3 class="text-pink-400" />osu! 谱面站</a
+			>
+			<a
+				href="/beatmapsets"
+				class="text-sm transition-colors {page.url.pathname.startsWith('/beatmapsets')
+					? 'font-medium text-pink-300'
+					: 'text-zinc-200 hover:text-pink-300'}"
+				>谱面搜索</a
+			>
+			<a
+				href="/users"
+				class="text-sm transition-colors {page.url.pathname.startsWith('/users')
+					? 'font-medium text-pink-300'
+					: 'text-zinc-200 hover:text-pink-300'}"
+				>用户下载</a
+			>
+		</nav>
+	</header>
+	<main class="mx-auto max-w-6xl px-5 py-8 sm:py-12 {globalAudio.visible ? 'pb-32 sm:pb-28' : ''}">
+		{#if !page.url.pathname.startsWith('/users')}
+			<form onsubmit={submit} class="mx-auto mb-10 max-w-3xl">
+				<div class="flex gap-2">
+					<input
+						aria-label="搜索谱面"
+						placeholder="BID, s:谱面集ID, osu! 链接或关键词"
+						bind:value={input}
+						oninput={() => (invalid = false)}
+						class="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#292830] px-4 py-3 outline-pink-400"
+					/>
+					<button class="primary"><Search size={18} />搜索</button>
+				</div>
+				<div class="mt-3 flex flex-wrap gap-4 text-sm text-zinc-300">
+					<label><input type="checkbox" bind:checked={keyword} /> 强制关键词搜索</label>
+					{#if !keyword}<span>纯数字按 BID 查询</span>{/if}
+				</div>
+				{#if invalid}<p role="alert" class="mt-3 text-pink-300">
+						请输入有效的正整数 ID 或 osu.ppy.sh 谱面链接
+					</p>{/if}
+			</form>
+		{/if}
+		{@render children()}
+	</main>
+	<GlobalAudioPlayer />
+</div>
+
+<style>
+	.site {
+		color-scheme: dark;
+		accent-color: #f472b6;
+	}
+	.site :global(.primary) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.4rem;
+		background: #f472b6;
+		color: #27101e;
+		padding: 0.65rem 1rem;
+		border-radius: 0.75rem;
+		font-weight: 650;
+		cursor: pointer;
+	}
+	.site :global(.primary:hover) {
+		background: #f9a8d4;
+	}
+</style>

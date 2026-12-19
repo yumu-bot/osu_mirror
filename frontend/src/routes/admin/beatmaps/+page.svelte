@@ -132,7 +132,7 @@
 						<div class="flex items-start justify-between gap-2">
 							<div class="min-w-0">
 								<div class="truncate text-sm font-medium">{bm.difficulty}</div>
-								<a href="/beatmapsets/{sid}" class="block truncate text-xs text-muted-foreground hover:underline">
+								<a href="/admin/beatmapsets/{sid}" class="block truncate text-xs text-muted-foreground hover:underline">
 									#{sid} {bm.set_title || ''}
 								</a>
 							</div>
@@ -198,7 +198,7 @@
 								<Table.Cell class="max-w-xs">
 									<div class="truncate font-medium">{bm.difficulty}</div>
 									<a
-										href="/beatmapsets/{sid}"
+										href="/admin/beatmapsets/{sid}"
 										class="block truncate text-xs text-muted-foreground hover:underline"
 									>
 										#{sid} {bm.set_title || ''}

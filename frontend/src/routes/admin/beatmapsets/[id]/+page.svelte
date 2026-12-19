@@ -169,7 +169,7 @@
 			return;
 		}
 		if (hard) {
-			await goto('/beatmapsets');
+			await goto('/admin/beatmapsets');
 		} else {
 			feedback = '谱面集已禁用';
 			await load();
@@ -200,7 +200,7 @@
 
 <div class="space-y-5">
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<Button variant="ghost" size="sm" href="/beatmapsets" class="gap-1.5">
+		<Button variant="ghost" size="sm" href="/admin/beatmapsets" class="gap-1.5">
 			<ArrowLeft class="size-4" />
 			返回谱面集列表
 		</Button>

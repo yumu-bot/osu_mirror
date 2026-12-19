@@ -7,7 +7,10 @@ mod history;
 mod model;
 mod overview;
 mod public;
+mod search;
+mod thumbnail;
 mod usage;
+mod users;
 
 use std::{
     collections::HashMap,
@@ -38,7 +41,6 @@ use sha2::{Digest, Sha256};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::Instrument;
-use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 use utoipa_axum::{
     router::{OpenApiRouter, UtoipaMethodRouterExt},
     routes,
@@ -115,7 +117,7 @@ async fn serve_frontend(uri: Uri, csp: HeaderValue) -> Response {
             .into_response();
     }
 
-    match FrontendAssets::get("index.html") {
+    let mut response = match FrontendAssets::get("index.html") {
         Some(content) => (
             StatusCode::OK,
             [(header::CONTENT_SECURITY_POLICY, csp)],
@@ -127,13 +129,20 @@ async fn serve_frontend(uri: Uri, csp: HeaderValue) -> Response {
         )
             .into_response(),
         None => (StatusCode::NOT_FOUND, "frontend not built").into_response(),
+    };
+    if path == "admin" || path.starts_with("admin/") {
+        response
+            .headers_mut()
+            .insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
+    response
 }
 
 #[derive(Clone)]
 struct AppState {
     jobs: Arc<Jobs>,
     packs: Arc<Mutex<PackCache>>,
+    user_download: Arc<users::UserDownloadState>,
     ip_rate: Arc<DefaultKeyedRateLimiter<IpAddr>>,
     global_rate: Arc<DefaultDirectRateLimiter>,
     auth_failures: Arc<Mutex<HashMap<IpAddr, Vec<Instant>>>>,
@@ -396,11 +405,13 @@ fn cors_layer(origins: &[String]) -> anyhow::Result<Option<CorsLayer>> {
 }
 
 pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Result<()> {
+    thumbnail::prepare_placeholders().await?;
     let config = jobs.config;
     let cleanup = TaskTracker::new();
     let state = AppState {
         jobs,
         packs: Arc::new(Mutex::new(PackCache::default())),
+        user_download: Arc::new(users::UserDownloadState::default()),
         ip_rate: Arc::new(RateLimiter::keyed(IP_QUOTA)),
         global_rate: Arc::new(RateLimiter::direct(GLOBAL_QUOTA)),
         auth_failures: Arc::default(),
@@ -409,6 +420,9 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
     };
 
     let business = OpenApiRouter::new()
+        .routes(routes!(search::search))
+        .routes(routes!(thumbnail::thumbnail))
+        .routes(routes!(users::resolve_user))
         .routes(routes!(public::get_beatmapset))
         .routes(routes!(public::download_set))
         .routes(routes!(public::download_beatmap))
@@ -450,18 +464,9 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
 
     let ip_rate = state.ip_rate.clone();
     let auth_failures = state.auth_failures.clone();
-    let (app, mut openapi) = OpenApiRouter::new()
-        .merge(business)
-        .merge(health)
-        .merge(admin)
-        .split_for_parts();
-    openapi
-        .components
-        .get_or_insert_with(Default::default)
-        .add_security_scheme(
-            "bearer",
-            SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
-        );
+    let user_download = state.user_download.clone();
+    let (app, openapi) = business.merge(health).split_for_parts();
+    let app = app.merge(admin.split_for_parts().0);
 
     let spec = axum::body::Bytes::from(serde_json::to_vec(&openapi)?);
     let docs_csp = html_csp("")?;
@@ -518,6 +523,7 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
                     auth_failures.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, attempts| {
                         attempts.last().is_some_and(|at| at.elapsed() < AUTH_WINDOW)
                     });
+                    user_download.evict_expired();
                 }
             }
         }

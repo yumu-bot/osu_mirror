@@ -8,12 +8,10 @@
 		beatmapFileUrl
 	} from '#lib/api/client';
 	import type { components } from '#lib/api/schema.d.ts';
-	import { formatBytes, statusVariant } from '#lib/format';
+	import { formatBytes } from '#lib/format';
 	import { globalAudio } from '#lib/stores/globalAudio.svelte';
 	import * as Dialog from '#lib/components/ui/dialog';
 	import * as Tabs from '#lib/components/ui/tabs';
-	import { Button } from '#lib/components/ui/button';
-	import { Badge } from '#lib/components/ui/badge';
 	import {
 		Download,
 		Image,
@@ -24,7 +22,8 @@
 		Play,
 		Pause,
 		Volume2,
-		VolumeX
+		VolumeX,
+		X
 	} from '@lucide/svelte';
 
 	type BeatmapListView = components['schemas']['BeatmapListView'];
@@ -196,40 +195,69 @@
 
 <Dialog.Root bind:open>
 	<Dialog.Content
-		class="flex max-h-[90vh] w-[calc(100vw-2rem)] flex-col gap-4 overflow-hidden p-4 sm:max-w-[min(92vw,60rem)] sm:p-6"
+		showCloseButton={false}
+		overlayClass="bg-black/70 backdrop-blur-sm"
+		class="flex max-h-[90vh] w-[calc(100vw-1.5rem)] flex-col gap-4 overflow-hidden rounded-2xl border border-white/10 bg-[#232229] p-4 text-zinc-100 shadow-2xl shadow-black/60 ring-0 [color-scheme:dark] sm:max-w-[min(92vw,60rem)] sm:p-6"
 	>
 		{#if beatmap}
-			<Dialog.Header class="shrink-0 text-left">
-				<Dialog.Title class="pr-6 text-base font-semibold sm:text-lg">
-					{beatmap.difficulty}
-					<span class="ml-1.5 font-mono text-xs font-normal text-muted-foreground">#{beatmap.beatmap_id}</span>
-				</Dialog.Title>
-				<Dialog.Description class="truncate text-xs">
-					谱面集 #{beatmap.official_set_id ?? beatmap.set_id} {beatmap.set_title || ''}
-				</Dialog.Description>
+			<Dialog.Header class="flex shrink-0 flex-row items-start justify-between gap-3 space-y-0 border-b border-white/10 pb-3.5 text-left">
+				<div class="min-w-0 space-y-1">
+					<Dialog.Title class="truncate text-base font-semibold tracking-tight text-zinc-100 sm:text-lg">
+						{beatmap.difficulty}
+						<span class="ml-1.5 font-mono text-xs font-normal text-zinc-400">#{beatmap.beatmap_id}</span>
+					</Dialog.Title>
+					<Dialog.Description class="truncate text-xs text-zinc-400">
+						谱面集 #{beatmap.official_set_id ?? beatmap.set_id} {beatmap.set_title || ''}
+					</Dialog.Description>
+				</div>
+				<Dialog.Close
+					aria-label="关闭弹窗"
+					class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#292830] text-zinc-400 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-zinc-100"
+				>
+					<X class="size-4" />
+				</Dialog.Close>
 			</Dialog.Header>
 
 			<Tabs.Root bind:value={activeTab} class="flex min-h-0 flex-1 flex-col">
-				<Tabs.List class="grid w-full shrink-0 {beatmap.video_path ? 'grid-cols-5' : 'grid-cols-4'}">
-					<Tabs.Trigger value="background" class="gap-1.5 whitespace-nowrap text-xs sm:text-sm">
+				<Tabs.List
+					class="grid h-auto w-full shrink-0 gap-1 rounded-xl border border-white/10 bg-[#19181d] p-1 text-zinc-400 {beatmap.video_path
+						? 'grid-cols-5'
+						: 'grid-cols-4'}"
+				>
+					<Tabs.Trigger
+						value="background"
+						class="cursor-pointer gap-1.5 rounded-lg border border-transparent py-1.5 text-xs whitespace-nowrap text-zinc-400 transition-colors hover:text-zinc-100 data-active:border-pink-400/40 data-active:bg-pink-500/20 data-active:text-pink-200 data-active:shadow-none sm:text-sm"
+					>
 						<Image class="hidden size-3.5 sm:inline" />
 						背景图
 					</Tabs.Trigger>
 					{#if beatmap.video_path}
-						<Tabs.Trigger value="video" class="gap-1.5 whitespace-nowrap text-xs sm:text-sm">
+						<Tabs.Trigger
+							value="video"
+							class="cursor-pointer gap-1.5 rounded-lg border border-transparent py-1.5 text-xs whitespace-nowrap text-zinc-400 transition-colors hover:text-zinc-100 data-active:border-pink-400/40 data-active:bg-pink-500/20 data-active:text-pink-200 data-active:shadow-none sm:text-sm"
+						>
 							<Video class="hidden size-3.5 sm:inline" />
 							背景视频
 						</Tabs.Trigger>
 					{/if}
-					<Tabs.Trigger value="audio" class="gap-1.5 whitespace-nowrap text-xs sm:text-sm">
+					<Tabs.Trigger
+						value="audio"
+						class="cursor-pointer gap-1.5 rounded-lg border border-transparent py-1.5 text-xs whitespace-nowrap text-zinc-400 transition-colors hover:text-zinc-100 data-active:border-pink-400/40 data-active:bg-pink-500/20 data-active:text-pink-200 data-active:shadow-none sm:text-sm"
+					>
 						<Music class="hidden size-3.5 sm:inline" />
 						音频
 					</Tabs.Trigger>
-					<Tabs.Trigger value="osu" class="gap-1.5 whitespace-nowrap text-xs sm:text-sm">
+					<Tabs.Trigger
+						value="osu"
+						class="cursor-pointer gap-1.5 rounded-lg border border-transparent py-1.5 text-xs whitespace-nowrap text-zinc-400 transition-colors hover:text-zinc-100 data-active:border-pink-400/40 data-active:bg-pink-500/20 data-active:text-pink-200 data-active:shadow-none sm:text-sm"
+					>
 						<FileText class="hidden size-3.5 sm:inline" />
 						.osu
 					</Tabs.Trigger>
-					<Tabs.Trigger value="files" class="gap-1.5 whitespace-nowrap text-xs sm:text-sm">
+					<Tabs.Trigger
+						value="files"
+						class="cursor-pointer gap-1.5 rounded-lg border border-transparent py-1.5 text-xs whitespace-nowrap text-zinc-400 transition-colors hover:text-zinc-100 data-active:border-pink-400/40 data-active:bg-pink-500/20 data-active:text-pink-200 data-active:shadow-none sm:text-sm"
+					>
 						<FolderOpen class="hidden size-3.5 sm:inline" />
 						其他文件
 					</Tabs.Trigger>
@@ -239,21 +267,19 @@
 				<Tabs.Content value="background" class="mt-4 min-h-0 flex-1 overflow-y-auto">
 					{#if beatmap.background_path}
 						<div class="space-y-3">
-							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
 								<span class="truncate font-mono">{beatmap.background_path}</span>
-								<Button
-									size="sm"
-									variant="outline"
+								<a
 									href={beatmapBackgroundUrl(beatmap.beatmap_id)}
 									target="_blank"
 									rel="noreferrer"
-									class="h-7 gap-1 px-2.5 text-xs"
+									class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#292830] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white"
 								>
-									<Download class="size-3" />
+									<Download class="size-3.5" />
 									下载原图
-								</Button>
+								</a>
 							</div>
-							<div class="flex items-center justify-center overflow-hidden rounded-md border bg-muted/30">
+							<div class="flex items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-[#16151a]">
 								<img
 									src={beatmapBackgroundUrl(beatmap.beatmap_id)}
 									alt={beatmap.difficulty}
@@ -262,7 +288,7 @@
 							</div>
 						</div>
 					{:else}
-						<div class="flex h-48 items-center justify-center rounded-md border text-sm text-muted-foreground">
+						<div class="flex h-48 items-center justify-center rounded-xl border border-white/10 bg-[#27262e] text-sm text-zinc-400">
 							该谱面无背景图
 						</div>
 					{/if}
@@ -272,28 +298,26 @@
 					<!-- 背景视频（自动同步拉取谱面音轨） -->
 					<Tabs.Content value="video" class="mt-4 min-h-0 flex-1 overflow-y-auto">
 						<div class="space-y-3">
-							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
 								<div class="flex min-w-0 flex-wrap items-center gap-2">
 									<span class="truncate font-mono">{beatmap.video_path}</span>
 									{#if beatmap.audio_path}
-										<Badge variant="secondary" class="text-[10px]">
+										<span class="rounded-md border border-pink-400/35 bg-pink-500/15 px-2 py-0.5 text-[10px] font-medium text-pink-200">
 											已同步音轨: {beatmap.audio_path}
-										</Badge>
+										</span>
 									{/if}
 								</div>
-								<Button
-									size="sm"
-									variant="outline"
+								<a
 									href={beatmapVideoUrl(beatmap.beatmap_id)}
 									target="_blank"
 									rel="noreferrer"
-									class="h-7 gap-1 px-2.5 text-xs"
+									class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#292830] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white"
 								>
-									<Download class="size-3" />
+									<Download class="size-3.5" />
 									下载视频
-								</Button>
+								</a>
 							</div>
-							<div class="flex items-center justify-center overflow-hidden rounded-md border bg-black">
+							<div class="flex items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black">
 								<!-- svelte-ignore a11y_media_has_caption -->
 								<video
 									bind:this={videoEl}
@@ -318,39 +342,36 @@
 					{#if beatmapAudioSrc && beatmap.audio_path}
 						{@const isCurrentAudio = globalAudio.isCurrent(beatmapAudioSrc)}
 						{@const isPlayingCurrent = isCurrentAudio && globalAudio.playing}
-						<div class="space-y-4 rounded-md border bg-muted/20 p-4 sm:p-6">
-							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+						<div class="space-y-4 rounded-xl border border-white/10 bg-[#27262e] p-4 sm:p-5">
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
 								<span class="truncate font-mono">{beatmap.audio_path}</span>
-								<Button
-									size="sm"
-									variant="outline"
+								<a
 									href={beatmapAudioSrc}
 									target="_blank"
 									rel="noreferrer"
-									class="h-7 gap-1 px-2.5 text-xs"
+									class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#292830] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white"
 								>
-									<Download class="size-3" />
+									<Download class="size-3.5" />
 									下载音频
-								</Button>
+								</a>
 							</div>
 
-							<div class="flex flex-col gap-3 rounded-lg border bg-background p-3 sm:p-4">
-								<div class="flex items-center gap-3">
-									<Button
-										size="sm"
-										variant="default"
+							<div class="flex flex-col gap-3 rounded-xl border border-white/10 bg-[#19181d] p-3.5 sm:p-4">
+								<div class="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+									<button
+										type="button"
 										onclick={() => globalAudio.toggle(beatmapAudioSrc, beatmapAudioMeta())}
-										class="gap-1.5"
+										class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-pink-400 px-3.5 py-2 text-sm font-semibold text-[#27101e] transition-colors hover:bg-pink-300"
 									>
 										{#if isPlayingCurrent}
 											<Pause class="size-4" />
-											暂停
+											<span>暂停</span>
 										{:else}
 											<Play class="size-4" />
-											播放
+											<span>播放</span>
 										{/if}
-									</Button>
-									<span class="w-11 font-mono text-xs text-muted-foreground">
+									</button>
+									<span class="w-11 font-mono text-xs text-zinc-300">
 										{formatTime(isCurrentAudio ? globalAudio.currentTime : 0)}
 									</span>
 									<input
@@ -360,92 +381,91 @@
 										step={0.1}
 										disabled={!isCurrentAudio}
 										value={isCurrentAudio ? globalAudio.currentTime : 0}
+										aria-label="音频进度"
 										oninput={(e) =>
 											globalAudio.seek(Number((e.currentTarget as HTMLInputElement).value))}
-										class="h-1.5 flex-1 cursor-pointer accent-primary disabled:opacity-50"
+										class="h-1.5 min-w-0 flex-1 cursor-pointer accent-pink-400 disabled:opacity-40"
 									/>
-									<span class="w-11 text-right font-mono text-xs text-muted-foreground">
+									<span class="w-11 text-right font-mono text-xs text-zinc-400">
 										{formatTime(isCurrentAudio ? globalAudio.duration : 0)}
 									</span>
 								</div>
 
-								<div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-									<span></span>
-									<div class="flex items-center gap-1.5">
-										<Button
-											variant="ghost"
-											size="icon-sm"
-											onclick={() => globalAudio.setMuted(!globalAudio.muted)}
-											class="size-6"
-										>
-											{#if globalAudio.muted || globalAudio.volume === 0}
-												<VolumeX class="size-3.5" />
-											{:else}
-												<Volume2 class="size-3.5" />
-											{/if}
-										</Button>
-										<input
-											type="range"
-											min={0}
-											max={1}
-											step={0.01}
-											value={globalAudio.muted ? 0 : globalAudio.volume}
-											oninput={(e) =>
-												globalAudio.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
-											class="h-1 w-24 cursor-pointer accent-primary"
-										/>
-									</div>
+								<div class="flex items-center justify-end gap-2 text-xs text-zinc-400">
+									<button
+										type="button"
+										onclick={() => globalAudio.setMuted(!globalAudio.muted)}
+										aria-label={globalAudio.muted ? '取消静音' : '静音'}
+										class="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-pink-300"
+									>
+										{#if globalAudio.muted || globalAudio.volume === 0}
+											<VolumeX class="size-3.5" />
+										{:else}
+											<Volume2 class="size-3.5" />
+										{/if}
+									</button>
+									<input
+										type="range"
+										min={0}
+										max={1}
+										step={0.01}
+										value={globalAudio.muted ? 0 : globalAudio.volume}
+										aria-label="音量"
+										oninput={(e) =>
+											globalAudio.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
+										class="h-1.5 w-24 cursor-pointer accent-pink-400"
+									/>
 								</div>
 							</div>
 						</div>
 					{:else}
-						<div class="flex h-48 items-center justify-center rounded-md border text-sm text-muted-foreground">
+						<div class="flex h-48 items-center justify-center rounded-xl border border-white/10 bg-[#27262e] text-sm text-zinc-400">
 							该谱面无音频文件
 						</div>
 					{/if}
 				</Tabs.Content>
 
 				<!-- .osu 文本 -->
-				<Tabs.Content value="osu" class="mt-4 flex min-h-0 flex-1 flex-col space-y-2 overflow-hidden">
-					<div class="flex items-center justify-between text-xs text-muted-foreground">
+				<Tabs.Content value="osu" class="mt-4 flex min-h-0 flex-1 flex-col space-y-2.5 overflow-hidden">
+					<div class="flex items-center justify-between text-xs text-zinc-400">
 						<span>大小: {formatBytes(beatmap.osu_size)}</span>
-						<Button
-							size="sm"
-							variant="outline"
+						<a
 							href={beatmapOsuUrl(beatmap.beatmap_id)}
 							target="_blank"
 							rel="noreferrer"
-							class="h-7 gap-1 px-2.5 text-xs"
+							class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#292830] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white"
 						>
-							<Download class="size-3" />
-							下载 .osu
-						</Button>
+							<Download class="size-3.5" />
+							下载
+						</a>
 					</div>
 					{#if osuLoading}
-						<div class="flex h-48 items-center justify-center rounded-md border text-sm text-muted-foreground">
+						<div class="flex h-48 items-center justify-center rounded-xl border border-white/10 bg-[#27262e] text-sm text-zinc-400">
 							加载中...
 						</div>
 					{:else if osuError}
-						<div class="rounded-md border border-destructive p-4 text-sm text-destructive">{osuError}</div>
+						<div class="rounded-xl border border-rose-400/35 bg-rose-500/10 p-4 text-sm text-rose-300">
+							{osuError}
+						</div>
 					{:else}
-						<pre class="max-h-[58vh] flex-1 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed">{osuText}</pre>
+						<pre class="max-h-[58vh] flex-1 overflow-auto rounded-xl border border-white/10 bg-[#19181d] p-3.5 font-mono text-xs leading-relaxed text-zinc-200">{osuText}</pre>
 					{/if}
 				</Tabs.Content>
 
 				<!-- 其他文件（下拉框选择 .osz 内所有文件） -->
 				<Tabs.Content value="files" class="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto">
 					{#if filesLoading}
-						<div class="flex h-40 items-center justify-center rounded-md border text-sm text-muted-foreground">
+						<div class="flex h-40 items-center justify-center rounded-xl border border-white/10 bg-[#27262e] text-sm text-zinc-400">
 							加载文件列表中...
 						</div>
 					{:else if files.length === 0}
-						<div class="flex h-40 items-center justify-center rounded-md border text-sm text-muted-foreground">
+						<div class="flex h-40 items-center justify-center rounded-xl border border-white/10 bg-[#27262e] text-sm text-zinc-400">
 							暂无可选文件
 						</div>
 					{:else}
 						<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
 							<select
-								class="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 font-mono text-xs sm:text-sm"
+								class="h-10 min-w-0 flex-1 rounded-xl border border-white/15 bg-[#19181d] px-3 font-mono text-xs text-zinc-100 focus:border-pink-400 focus:outline-none sm:text-sm"
 								bind:value={selectedFilePath}
 							>
 								{#each files as f (f.id)}
@@ -455,33 +475,35 @@
 								{/each}
 							</select>
 							{#if selectedFile}
-								<Button
-									size="sm"
-									variant="default"
+								<a
 									href={beatmapFileUrl(beatmap.beatmap_id, selectedFile.path)}
 									target="_blank"
 									rel="noreferrer"
-									class="shrink-0 gap-1.5"
+									class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-pink-400 px-4 text-xs font-semibold text-[#27101e] transition-colors hover:bg-pink-300 sm:text-sm"
 								>
 									<Download class="size-3.5" />
 									下载文件
-								</Button>
+								</a>
 							{/if}
 						</div>
 
 						{#if selectedFile}
-							<div class="space-y-3 rounded-md border p-3 sm:p-4">
+							<div class="space-y-3 rounded-xl border border-white/10 bg-[#27262e] p-3.5 sm:p-4">
 								<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-									<span class="break-all font-mono font-medium">{selectedFile.path}</span>
+									<span class="break-all font-mono font-medium text-zinc-100">{selectedFile.path}</span>
 									<div class="flex items-center gap-1.5">
-										<Badge variant="outline">{selectedFile.role}</Badge>
-										<Badge variant={statusVariant(selectedFile.blob_status)}>{selectedFile.blob_status}</Badge>
-										<span class="font-mono text-muted-foreground">{formatBytes(selectedFile.size)}</span>
+										<span class="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-zinc-300">
+											{selectedFile.role}
+										</span>
+										<span class="rounded-md border border-pink-400/30 bg-pink-500/15 px-2 py-0.5 text-[11px] text-pink-200">
+											{selectedFile.blob_status}
+										</span>
+										<span class="font-mono text-zinc-400">{formatBytes(selectedFile.size)}</span>
 									</div>
 								</div>
 
 								{#if isImagePath(selectedFile.path)}
-									<div class="flex items-center justify-center overflow-hidden rounded-md border bg-muted/30">
+									<div class="flex items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-[#16151a]">
 										<img
 											src={beatmapFileUrl(beatmap.beatmap_id, selectedFile.path)}
 											alt={selectedFile.path}
@@ -491,26 +513,25 @@
 								{:else if isAudioPath(selectedFile.path)}
 									{@const fileAudioSrc = beatmapFileUrl(beatmap.beatmap_id, selectedFile.path)}
 									{@const isCurrentFileAudio = globalAudio.isCurrent(fileAudioSrc)}
-									<div class="flex items-center gap-3 rounded-md border bg-muted/20 p-3">
-										<Button
-											size="sm"
-											variant="default"
+									<div class="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#19181d] p-3 sm:flex-nowrap">
+										<button
+											type="button"
 											onclick={() =>
 												globalAudio.toggle(fileAudioSrc, {
 													title: selectedFile.path,
 													subtitle: beatmap.set_title || beatmap.difficulty
 												})}
-											class="gap-1.5"
+											class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-pink-400 px-3 py-1.5 text-xs font-semibold text-[#27101e] transition-colors hover:bg-pink-300"
 										>
 											{#if isCurrentFileAudio && globalAudio.playing}
 												<Pause class="size-3.5" />
-												暂停
+												<span>暂停</span>
 											{:else}
 												<Play class="size-3.5" />
-												播放
+												<span>播放</span>
 											{/if}
-										</Button>
-										<span class="w-11 font-mono text-xs text-muted-foreground">
+										</button>
+										<span class="w-11 font-mono text-xs text-zinc-300">
 											{formatTime(isCurrentFileAudio ? globalAudio.currentTime : 0)}
 										</span>
 										<input
@@ -520,11 +541,12 @@
 											step={0.1}
 											disabled={!isCurrentFileAudio}
 											value={isCurrentFileAudio ? globalAudio.currentTime : 0}
+											aria-label="音频进度"
 											oninput={(e) =>
 												globalAudio.seek(Number((e.currentTarget as HTMLInputElement).value))}
-											class="h-1.5 flex-1 cursor-pointer accent-primary disabled:opacity-50"
+											class="h-1.5 min-w-0 flex-1 cursor-pointer accent-pink-400 disabled:opacity-40"
 										/>
-										<span class="w-11 text-right font-mono text-xs text-muted-foreground">
+										<span class="w-11 text-right font-mono text-xs text-zinc-400">
 											{formatTime(isCurrentFileAudio ? globalAudio.duration : 0)}
 										</span>
 									</div>

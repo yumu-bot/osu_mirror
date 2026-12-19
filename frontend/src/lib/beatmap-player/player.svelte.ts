@@ -296,7 +296,7 @@ export class BeatmapPlayerController {
 		if (!url) {
 			throw new Error('未提供 .osu 地址或文件');
 		}
-		const res = await fetch(url, { signal });
+		const res = await fetch(url, { signal, credentials: 'omit' });
 		if (!res.ok) {
 			throw new Error(`获取 .osu 失败（HTTP ${res.status}）`);
 		}

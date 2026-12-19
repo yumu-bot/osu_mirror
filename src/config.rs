@@ -65,6 +65,13 @@ grace_seconds = 86400
 batch_size = 100
 staging_seconds = 86400
 reconcile_on_startup = false
+
+[user_download]
+cache_ttl_seconds = 180
+cache_max_entries = 256
+pack_max_bytes = 2147483648
+max_beatmapset_pages = 20
+max_beatmapsets = 1000
 "#;
 
 const REQUIRED_FIELDS: &[&str] = &[
@@ -102,6 +109,7 @@ pub struct Config {
     pub storage: StorageConfig,
     pub scheduler: SchedulerConfig,
     pub cleanup: CleanupConfig,
+    pub user_download: UserDownloadConfig,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +196,21 @@ pub struct CleanupConfig {
     pub staging_seconds: u64,
     #[serde(default)]
     pub reconcile_on_startup: bool,
+}
+
+/// 公开按用户下载 (BP / 作品) 的只读查询缓存, 分包与分页上限配置.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UserDownloadConfig {
+    /// 官方用户查询结果短时缓存有效期 (秒).
+    pub cache_ttl_seconds: u64,
+    /// 进程内用户解析缓存最大条目数.
+    pub cache_max_entries: usize,
+    /// 单个用户打包分卷的估算字节上限 (不得超过 `storage.batch_bytes`).
+    pub pack_max_bytes: u64,
+    /// 单次用户作品查询允许拉取的最大分页数.
+    pub max_beatmapset_pages: usize,
+    /// 单次用户作品查询允许收集的最大去重谱面集数量.
+    pub max_beatmapsets: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -349,6 +372,20 @@ impl Config {
                 && self.cleanup.batch_size > 0
                 && self.cleanup.staging_seconds >= self.scheduler.lease_seconds,
             "cleanup",
+        )?;
+        let u = &self.user_download;
+        require(
+            u.cache_ttl_seconds > 0
+                && u.cache_ttl_seconds <= 86400
+                && u.cache_max_entries > 0
+                && u.cache_max_entries <= 10_000
+                && u.pack_max_bytes > 0
+                && u.pack_max_bytes <= s.batch_bytes
+                && u.max_beatmapset_pages > 0
+                && u.max_beatmapset_pages <= 200
+                && u.max_beatmapsets > 0
+                && u.max_beatmapsets <= 10_000,
+            "user_download",
         )?;
         for (path, field) in [
             (&s.directory, "storage.directory"),

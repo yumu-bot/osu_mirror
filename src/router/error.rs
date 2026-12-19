@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     Json,
     http::{HeaderValue, StatusCode, header},
@@ -16,6 +18,8 @@ pub enum WebError {
     BadRequest(String),
     #[error("unauthorized")]
     Unauthorized,
+    #[error("user not found")]
+    UserNotFound,
     #[error("resource not found")]
     NotFound {
         reason: MissingReason,
@@ -26,6 +30,17 @@ pub enum WebError {
     Conflict(String),
     #[error("payload too large")]
     PayloadTooLarge,
+    #[error("too many requests: {message}")]
+    TooManyRequests {
+        code: &'static str,
+        message: String,
+        retry_after: Duration,
+    },
+    #[error("upstream unavailable: {message}")]
+    UpstreamUnavailable {
+        message: String,
+        retry_after: Option<Duration>,
+    },
     #[error("service unavailable")]
     Unavailable,
     #[error("internal server error")]
@@ -53,6 +68,7 @@ impl WebError {
 impl IntoResponse for WebError {
     fn into_response(self) -> Response {
         let mut unauthorized = false;
+        let mut retry_after_secs: Option<u64> = None;
         let (status, body) = match self {
             Self::BadRequest(msg) => (
                 StatusCode::BAD_REQUEST,
@@ -62,6 +78,10 @@ impl IntoResponse for WebError {
                 unauthorized = true;
                 (StatusCode::UNAUTHORIZED, ErrorBody::new("unauthorized"))
             }
+            Self::UserNotFound => (
+                StatusCode::NOT_FOUND,
+                ErrorBody::with_message("user_not_found", "osu! user not found".into()),
+            ),
             Self::NotFound {
                 reason,
                 job_id,
@@ -84,6 +104,40 @@ impl IntoResponse for WebError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 ErrorBody::new("payload_too_large"),
             ),
+            Self::TooManyRequests {
+                code,
+                message,
+                retry_after,
+            } => {
+                let secs = retry_after.as_nanos().div_ceil(1_000_000_000).max(1) as u64;
+                retry_after_secs = Some(secs);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    ErrorBody {
+                        error: code.into(),
+                        message: Some(message),
+                        retry_after_seconds: Some(secs),
+                        ..Default::default()
+                    },
+                )
+            }
+            Self::UpstreamUnavailable {
+                message,
+                retry_after,
+            } => {
+                let secs =
+                    retry_after.map(|wait| wait.as_nanos().div_ceil(1_000_000_000).max(1) as u64);
+                retry_after_secs = secs;
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    ErrorBody {
+                        error: "upstream_unavailable".into(),
+                        message: Some(message),
+                        retry_after_seconds: secs,
+                        ..Default::default()
+                    },
+                )
+            }
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorBody::new("unavailable"),
@@ -98,6 +152,11 @@ impl IntoResponse for WebError {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(secs) = retry_after_secs {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
         }
         response
     }

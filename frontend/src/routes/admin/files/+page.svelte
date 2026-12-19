@@ -102,7 +102,7 @@
 				<Card.Root>
 					<Card.Content class="space-y-2 p-3.5">
 						<div class="break-all font-mono text-xs font-medium">{f.path}</div>
-						<a href="/beatmapsets/{sid}" class="block truncate text-xs text-muted-foreground hover:underline">
+						<a href="/admin/beatmapsets/{sid}" class="block truncate text-xs text-muted-foreground hover:underline">
 							#{sid} {f.set_title || ''}
 						</a>
 						<div class="flex items-center justify-between gap-2">
@@ -152,7 +152,7 @@
 									{f.path}
 								</Table.Cell>
 								<Table.Cell class="max-w-xs truncate text-xs">
-									<a href="/beatmapsets/{sid}" class="hover:underline">
+									<a href="/admin/beatmapsets/{sid}" class="hover:underline">
 										#{sid} {f.set_title || ''}
 									</a>
 								</Table.Cell>

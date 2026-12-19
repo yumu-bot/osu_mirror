@@ -714,20 +714,9 @@ fn resource_content_type(name: &str) -> &'static str {
         .unwrap_or_default();
     match ext.as_str() {
         "osu" | "osb" => "text/plain; charset=utf-8",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "wav" => "audio/wav",
-        "mp4" => "video/mp4",
-        "avi" => "video/x-msvideo",
-        "mkv" => "video/x-matroska",
-        "mov" => "video/quicktime",
-        "flv" => "video/x-flv",
-        _ => "application/octet-stream",
+        _ => mime_guess::from_path(name)
+            .first_raw()
+            .unwrap_or("application/octet-stream"),
     }
 }
 

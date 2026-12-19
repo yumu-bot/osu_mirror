@@ -376,7 +376,7 @@
 									onCheckedChange={(v) => toggleSelect(sid, Boolean(v))}
 								/>
 								<div class="min-w-0">
-									<a href="/beatmapsets/{sid}" class="block truncate text-sm font-medium hover:underline">
+									<a href="/admin/beatmapsets/{sid}" class="block truncate text-sm font-medium hover:underline">
 										{item.title || '(无标题)'}
 									</a>
 									<div class="truncate text-xs text-muted-foreground">
@@ -384,7 +384,7 @@
 									</div>
 								</div>
 							</div>
-							<a href="/beatmapsets/{sid}" class="shrink-0 font-mono text-xs text-muted-foreground hover:underline">
+							<a href="/admin/beatmapsets/{sid}" class="shrink-0 font-mono text-xs text-muted-foreground hover:underline">
 								#{sid}
 							</a>
 						</div>
@@ -457,12 +457,12 @@
 									/>
 								</Table.Cell>
 								<Table.Cell class="font-mono text-xs">
-									<a href="/beatmapsets/{sid}" class="underline-offset-4 hover:underline">
+									<a href="/admin/beatmapsets/{sid}" class="underline-offset-4 hover:underline">
 										#{sid}
 									</a>
 								</Table.Cell>
 								<Table.Cell class="max-w-xs">
-									<a href="/beatmapsets/{sid}" class="block font-medium hover:underline">
+									<a href="/admin/beatmapsets/{sid}" class="block font-medium hover:underline">
 										<div class="truncate">{item.title || '(无标题)'}</div>
 									</a>
 									<div class="truncate text-xs text-muted-foreground">

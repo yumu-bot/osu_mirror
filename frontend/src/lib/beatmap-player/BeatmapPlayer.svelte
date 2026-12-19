@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
+	import { Play, Pause, Volume2, VolumeX, RotateCcw, FastForward, Sparkles } from '@lucide/svelte';
 	import { BeatmapPlayerController } from './player.svelte';
+	import { filterPreviewMods, getConflictingMods, toggleModWithConflicts } from './mods';
 	import { formatMs } from './utils/time';
 	import type { PreviewBackend } from './types';
 
@@ -203,11 +205,18 @@
 	}
 
 	function toggleDraftMod(token: string) {
-		if (draftMods.includes(token)) {
-			draftMods = draftMods.filter((m) => m !== token);
-		} else {
-			draftMods = [...draftMods, token];
+		draftMods = toggleModWithConflicts(draftMods, token, player.mode);
+	}
+
+	function getModButtonTitle(token: string): string | undefined {
+		if (draftMods.includes(token)) return undefined;
+		const activeConflicts = getConflictingMods(token, player.mode).filter((c) =>
+			draftMods.some((m) => m.toUpperCase() === c)
+		);
+		if (activeConflicts.length > 0) {
+			return `与已选的 ${activeConflicts.join(' / ')} 互斥，点击将自动替换`;
 		}
+		return undefined;
 	}
 
 	function commitMods() {
@@ -261,38 +270,41 @@
 			player.status === 'paused' ||
 			player.status === 'buffering'
 	);
+	const visibleMods = $derived(filterPreviewMods(player.supportedMods));
+	const toggleableMods = $derived(visibleMods.filter((m) => !m.parameterized));
+	const hasParameterizedMods = $derived(visibleMods.some((m) => m.parameterized));
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="flex flex-col gap-3 {className}">
+<div class="flex flex-col gap-3.5 text-zinc-100 [color-scheme:dark] {className}">
 	<!-- 画布区域 -->
-	<div class="relative aspect-video w-full overflow-hidden rounded-lg border bg-black">
+	<div class="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-[#131217]">
 		{#key canvasKey}
 			<canvas bind:this={canvasEl} class="block h-full w-full"></canvas>
 		{/key}
 
 		{#if player.status === 'idle'}
 			<div
-				class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400"
+				class="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center text-sm text-zinc-400"
 			>
 				请传入 .osu 谱面资源以开始预览
 			</div>
 		{:else if player.status === 'loading'}
 			<div
-				class="absolute inset-0 flex items-center justify-center bg-black/60 text-sm text-white"
+				class="absolute inset-0 flex items-center justify-center bg-[#131217]/80 px-4 text-sm text-zinc-200 backdrop-blur-xs"
 			>
-				正在加载谱面...
+				正在加载谱面与预览引擎...
 			</div>
 		{:else if player.status === 'buffering'}
 			<div
-				class="pointer-events-none absolute right-3 top-3 rounded bg-black/70 px-2 py-1 text-xs text-white"
+				class="pointer-events-none absolute top-3 right-3 rounded-lg border border-white/10 bg-[#19181d]/85 px-2.5 py-1 text-xs text-zinc-200 backdrop-blur-xs"
 			>
 				音频缓冲中...
 			</div>
 		{:else if player.status === 'error'}
 			<div
-				class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-4 text-center text-sm text-red-400"
+				class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#131217]/90 p-4 text-center text-sm text-rose-300"
 			>
 				<div>{player.error || '加载失败'}</div>
 			</div>
@@ -301,16 +313,18 @@
 
 	{#if player.audioWarning}
 		<div
-			class="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400"
+			class="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200"
 		>
 			音频提示: {player.audioWarning}
 		</div>
 	{/if}
 
 	<!-- 播放控制与时间轴 -->
-	<div class="flex flex-col gap-3 rounded-lg border bg-card p-3">
-		<div class="flex items-center gap-2">
-			<span class="w-14 font-mono text-xs">{formatMs(player.relativeCurrentMs)}</span>
+	<div class="flex flex-col gap-3.5 rounded-xl border border-white/10 bg-[#27262e] p-3.5 sm:p-4">
+		<div class="flex items-center gap-2.5">
+			<span class="w-12 shrink-0 font-mono text-xs text-zinc-300">
+				{formatMs(player.relativeCurrentMs)}
+			</span>
 			<input
 				type="range"
 				min={0}
@@ -318,66 +332,79 @@
 				step={10}
 				value={player.relativeCurrentMs}
 				disabled={!isLoaded}
+				aria-label="谱面时间轴"
 				onpointerdown={handleTimelinePointerDown}
 				oninput={handleTimelineInput}
 				onpointerup={handleTimelinePointerUp}
-				class="flex-1"
+				class="h-1.5 min-w-0 flex-1 cursor-pointer accent-pink-400 disabled:cursor-not-allowed disabled:opacity-40"
 			/>
-			<span class="w-14 text-right font-mono text-xs">{formatMs(player.durationMs)}</span>
+			<span class="w-12 shrink-0 text-right font-mono text-xs text-zinc-400">
+				{formatMs(player.durationMs)}
+			</span>
 		</div>
 
-		<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+		<div class="flex flex-col gap-2.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
 			<div class="flex flex-wrap items-center gap-2">
 				<button
 					type="button"
 					disabled={!isLoaded}
 					onclick={() => player.togglePlay()}
-					class="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+					class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-pink-400 px-3.5 py-2 text-sm font-semibold text-[#27101e] transition-colors hover:bg-pink-300 disabled:cursor-not-allowed disabled:opacity-45"
 				>
-					{isPlaying ? '暂停' : '播放'}
+					{#if isPlaying}
+						<Pause class="size-4" />
+						<span>暂停</span>
+					{:else}
+						<Play class="size-4" />
+						<span>播放</span>
+					{/if}
 				</button>
 				<button
 					type="button"
 					disabled={!isLoaded}
 					onclick={() => player.seekToAbsoluteMs(player.currentMs - 5000)}
-					class="rounded border px-2 py-1 disabled:opacity-50"
+					class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#292830] px-2.5 py-1.5 text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
 				>
-					-5s
+					<RotateCcw class="size-3.5" />
+					<span>-5s</span>
 				</button>
 				<button
 					type="button"
 					disabled={!isLoaded}
 					onclick={() => player.seekToAbsoluteMs(player.currentMs + 5000)}
-					class="rounded border px-2 py-1 disabled:opacity-50"
+					class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#292830] px-2.5 py-1.5 text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
 				>
-					+5s
+					<FastForward class="size-3.5" />
+					<span>+5s</span>
 				</button>
 				{#if player.previewTimeMs !== null}
 					<button
 						type="button"
 						disabled={!isLoaded}
 						onclick={() => player.jumpToPreviewTime()}
-						class="rounded border px-2 py-1 disabled:opacity-50"
+						class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-pink-400/35 bg-pink-500/10 px-2.5 py-1.5 text-pink-200 transition-colors hover:border-pink-400/60 hover:bg-pink-500/20 disabled:cursor-not-allowed disabled:opacity-40"
 					>
-						跳到 PreviewTime ({formatMs(player.previewTimeMs)})
+						<Sparkles class="size-3.5" />
+						<span>预览点 ({formatMs(player.previewTimeMs)})</span>
 					</button>
 				{/if}
 			</div>
 
-			<form class="flex items-center gap-1.5" onsubmit={handleJumpMs}>
-				<span class="font-mono text-muted-foreground">
-					绝对时间: {Math.round(player.currentMs)} ms
+			<form class="flex flex-wrap items-center gap-2" onsubmit={handleJumpMs}>
+				<span class="font-mono text-zinc-400">
+					{Math.round(player.currentMs)} ms
 				</span>
 				<input
 					type="number"
 					bind:value={jumpMsInput}
-					placeholder="ms"
-					class="w-24 rounded border bg-background px-2 py-1"
+					placeholder="毫秒"
+					aria-label="跳转到绝对毫秒"
+					class="w-24 rounded-lg border border-white/15 bg-[#19181d] px-2.5 py-1.5 font-mono text-zinc-100 placeholder:text-zinc-500 focus:border-pink-400 focus:outline-none"
 				/>
 				<button
 					type="submit"
 					disabled={!isLoaded}
-					class="rounded border px-2 py-1 disabled:opacity-50"
+					class="cursor-pointer rounded-lg border border-white/15 bg-[#292830] px-2.5 py-1.5 text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
 				>
 					跳转
 				</button>
@@ -385,13 +412,13 @@
 		</div>
 
 		<!-- 模式切换、倍速、音量、显示开关 -->
-		<div class="flex flex-wrap items-center gap-4 border-t pt-3 text-xs">
+		<div class="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-white/10 pt-3 text-xs text-zinc-300">
 			<label class="flex items-center gap-1.5">
-				<span>模式:</span>
+				<span class="text-zinc-400">模式</span>
 				<select
 					bind:value={selectedConvert}
 					disabled={player.status === 'idle' || player.status === 'loading'}
-					class="rounded border bg-background px-2 py-1 disabled:opacity-50"
+					class="rounded-lg border border-white/15 bg-[#19181d] px-2.5 py-1.5 text-zinc-100 focus:border-pink-400 focus:outline-none disabled:opacity-40"
 				>
 					<option value="">原始模式</option>
 					<option value="standard">Standard</option>
@@ -401,17 +428,18 @@
 				</select>
 			</label>
 
-			<div class="flex items-center gap-2">
-				<span class="shrink-0">倍速:</span>
-				<div class="relative flex w-44 flex-col pt-0.5 pb-4">
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="shrink-0 text-zinc-400">倍速</span>
+				<div class="relative flex w-40 flex-col pt-0.5 pb-4 sm:w-44">
 					<input
 						type="range"
 						min={SPEED_MIN}
 						max={SPEED_MAX}
 						step={0.01}
 						value={player.userSpeed}
+						aria-label="播放倍速"
 						oninput={handleSpeedInput}
-						class="relative z-10 h-1.5 w-full cursor-pointer accent-primary"
+						class="relative z-10 h-1.5 w-full cursor-pointer accent-pink-400"
 					/>
 					<div class="pointer-events-none absolute inset-x-1.5 top-2.5 h-3">
 						{#each SPEED_SNAP_POINTS as point}
@@ -421,30 +449,31 @@
 								type="button"
 								onclick={() => player.setUserSpeed(point)}
 								style="left: {leftPct}%"
-								class="pointer-events-auto absolute -translate-x-1/2 flex flex-col items-center gap-0.5 text-[10px] leading-none transition-colors {isActive
-									? 'font-semibold text-primary'
-									: 'text-muted-foreground hover:text-foreground'}"
+								class="pointer-events-auto absolute flex -translate-x-1/2 cursor-pointer flex-col items-center gap-0.5 text-[10px] leading-none transition-colors {isActive
+									? 'font-semibold text-pink-300'
+									: 'text-zinc-400 hover:text-zinc-100'}"
 								title={`跳转到 ${point}x`}
 							>
 								<span
-									class="h-1.5 w-0.5 rounded-full {isActive ? 'bg-primary' : 'bg-muted-foreground/50'}"
+									class="h-1.5 w-0.5 rounded-full {isActive ? 'bg-pink-400' : 'bg-zinc-500/60'}"
 								></span>
 								<span>{point}x</span>
 							</button>
 						{/each}
 					</div>
 				</div>
-				<span class="w-11 shrink-0 font-mono">{player.userSpeed.toFixed(2)}x</span>
-				<span class="shrink-0 text-muted-foreground">
-					(实际: {player.effectiveSpeed.toFixed(2)}x)
+				<span class="w-11 shrink-0 font-mono text-zinc-100">{player.userSpeed.toFixed(2)}x</span>
+				<span class="shrink-0 text-zinc-400">
+					(实际 {player.effectiveSpeed.toFixed(2)}x)
 				</span>
 			</div>
 
-			<label class="flex items-center gap-1">
+			<label class="flex cursor-pointer items-center gap-1.5 select-none">
 				<input
 					type="checkbox"
 					checked={player.preservesPitch}
 					onchange={(e) => player.setPreservesPitch((e.currentTarget as HTMLInputElement).checked)}
+					class="accent-pink-400"
 				/>
 				<span>保持音调</span>
 			</label>
@@ -453,9 +482,15 @@
 				<button
 					type="button"
 					onclick={() => player.setMuted(!player.muted)}
-					class="rounded border px-2 py-0.5"
+					title={player.muted ? '取消静音' : '静音'}
+					aria-label={player.muted ? '取消静音' : '静音'}
+					class="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#292830] text-zinc-300 transition-colors hover:border-pink-400/40 hover:text-pink-300"
 				>
-					{player.muted ? '已静音' : '音量'}
+					{#if player.muted || player.volume === 0}
+						<VolumeX class="size-3.5" />
+					{:else}
+						<Volume2 class="size-3.5" />
+					{/if}
 				</button>
 				<input
 					type="range"
@@ -463,28 +498,31 @@
 					max={1}
 					step={0.01}
 					value={player.volume}
+					aria-label="预览音量"
 					oninput={(e) => player.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
-					class="w-24"
+					class="h-1.5 w-24 cursor-pointer accent-pink-400"
 				/>
-				<span class="w-8 font-mono">{Math.round(player.volume * 100)}%</span>
+				<span class="w-8 font-mono text-zinc-400">{Math.round(player.volume * 100)}%</span>
 			</div>
 
-			<label class="flex items-center gap-1">
+			<label class="flex cursor-pointer items-center gap-1.5 select-none">
 				<input
 					type="checkbox"
 					checked={player.showCursor}
 					disabled={!isLoaded}
 					onchange={(e) => player.setShowCursor((e.currentTarget as HTMLInputElement).checked)}
+					class="accent-pink-400"
 				/>
 				<span>显示光标</span>
 			</label>
 
-			<label class="flex items-center gap-1">
+			<label class="flex cursor-pointer items-center gap-1.5 select-none">
 				<input
 					type="checkbox"
 					checked={player.showCatcher}
 					disabled={!isLoaded}
 					onchange={(e) => player.setShowCatcher((e.currentTarget as HTMLInputElement).checked)}
+					class="accent-pink-400"
 				/>
 				<span>显示接盘</span>
 			</label>
@@ -493,17 +531,23 @@
 
 	<!-- Mod 面板 -->
 	{#if showMods}
-		<div class="flex flex-col gap-2 rounded-lg border bg-card p-3 text-xs">
+		<div class="flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#27262e] p-3.5 text-xs sm:p-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
-				<span class="font-medium">
-					Mod 切换（当前: {player.activeMods.length ? player.activeMods.join(', ') : '无'}）
+				<span class="font-medium text-zinc-200">
+					Mod 切换
+					<span class="ml-1.5 font-normal text-zinc-400">
+						当前:
+						<span class={player.activeMods.length ? 'font-mono text-pink-300' : 'text-zinc-400'}>
+							{player.activeMods.length ? player.activeMods.join(', ') : '无'}
+						</span>
+					</span>
 				</span>
 				<div class="flex items-center gap-2">
 					<button
 						type="button"
 						disabled={!isLoaded}
 						onclick={commitMods}
-						class="rounded bg-primary px-2.5 py-1 text-primary-foreground disabled:opacity-50"
+						class="cursor-pointer rounded-lg bg-pink-400 px-3 py-1.5 font-semibold text-[#27101e] transition-colors hover:bg-pink-300 disabled:cursor-not-allowed disabled:opacity-45"
 					>
 						应用 Mod
 					</button>
@@ -511,69 +555,70 @@
 						type="button"
 						disabled={!isLoaded}
 						onclick={clearMods}
-						class="rounded border px-2.5 py-1 disabled:opacity-50"
+						class="cursor-pointer rounded-lg border border-white/15 bg-[#292830] px-2.5 py-1.5 text-zinc-200 transition-colors hover:border-pink-400/40 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
 					>
 						清空
 					</button>
 				</div>
 			</div>
 
-			{#if player.supportedMods.length > 0}
+			{#if visibleMods.length > 0}
 				<div class="flex flex-wrap gap-1.5">
-					{#each player.supportedMods as mod}
-						{#if !mod.parameterized}
-							<button
-								type="button"
-								onclick={() => toggleDraftMod(mod.token)}
-								class="rounded border px-2 py-1 font-mono {draftMods.includes(mod.token)
-									? 'bg-primary text-primary-foreground'
-									: 'hover:bg-muted'}"
-							>
-								{mod.token}
-							</button>
-						{/if}
+					{#each toggleableMods as mod (mod.token)}
+						<button
+							type="button"
+							title={getModButtonTitle(mod.token)}
+							onclick={() => toggleDraftMod(mod.token)}
+							class="cursor-pointer rounded-lg border px-2.5 py-1 font-mono transition-colors {draftMods.includes(mod.token)
+								? 'border-pink-400/70 bg-pink-500/20 font-semibold text-pink-200'
+								: 'border-white/10 bg-[#1e1d24] text-zinc-300 hover:border-pink-400/40 hover:text-white'}"
+						>
+							{mod.token}
+						</button>
 					{/each}
 				</div>
 
-				{#if player.supportedMods.some((m) => m.parameterized)}
-					<div class="flex items-center gap-2 pt-1">
-						<span class="text-muted-foreground">参数化 Mod (如 DA):</span>
+				{#if hasParameterizedMods}
+					<div class="flex flex-wrap items-center gap-2 pt-1">
+						<span class="text-zinc-400">参数化 Mod (如 DA):</span>
 						<input
 							type="text"
 							bind:value={daParamInput}
 							placeholder="例如 DA(cs=5,ar=9.5)"
-							class="w-56 rounded border bg-background px-2 py-1 font-mono"
+							class="w-full max-w-60 rounded-lg border border-white/15 bg-[#19181d] px-2.5 py-1.5 font-mono text-zinc-100 placeholder:text-zinc-500 focus:border-pink-400 focus:outline-none"
 						/>
 					</div>
 				{/if}
 			{:else}
-				<div class="text-muted-foreground">加载谱面后显示当前模式支持的 Mod</div>
+				<div class="text-zinc-400">加载谱面后显示当前模式支持的 Mod</div>
 			{/if}
 
 			{#if modError}
-				<div class="text-red-500">Mod 错误: {modError}</div>
+				<div class="rounded-lg border border-rose-400/35 bg-rose-500/10 px-3 py-1.5 text-rose-300">
+					Mod 错误: {modError}
+				</div>
 			{/if}
 		</div>
 	{/if}
 
 	<!-- 谱面元信息 -->
 	{#if showInfo && player.beatmapInfo}
-		<div class="rounded-lg border bg-card p-3 text-xs">
-			<div class="mb-1 font-medium">谱面信息</div>
-			<div class="grid gap-1 text-muted-foreground sm:grid-cols-2">
-				<div>标题: <span class="text-foreground">{player.beatmapInfo.title ?? '-'}</span></div>
-				<div>艺术家: <span class="text-foreground">{player.beatmapInfo.artist ?? '-'}</span></div>
-				<div>难度: <span class="text-foreground">{player.beatmapInfo.version ?? '-'}</span></div>
-				<div>作图者: <span class="text-foreground">{player.beatmapInfo.creator ?? '-'}</span></div>
+		<div class="rounded-xl border border-white/10 bg-[#27262e] p-3.5 text-xs sm:p-4">
+			<div class="mb-2 font-medium text-zinc-200">谱面信息</div>
+			<div class="grid gap-1.5 text-zinc-400 sm:grid-cols-2">
+				<div class="truncate">标题: <span class="text-zinc-100">{player.beatmapInfo.title ?? '-'}</span></div>
+				<div class="truncate">艺术家: <span class="text-zinc-100">{player.beatmapInfo.artist ?? '-'}</span></div>
+				<div class="truncate">难度: <span class="text-zinc-100">{player.beatmapInfo.version ?? '-'}</span></div>
+				<div class="truncate">作图者: <span class="text-zinc-100">{player.beatmapInfo.creator ?? '-'}</span></div>
 				<div>
 					时间区间:
-					<span class="font-mono text-foreground">
+					<span class="font-mono text-zinc-200">
 						{Math.round(player.absoluteStartMs)} ms ~ {Math.round(player.absoluteEndMs)} ms
 					</span>
 				</div>
 				<div>
 					音频时长:
-					<span class="font-mono text-foreground">
+					<span class="font-mono text-zinc-200">
 						{player.audioDurationMs !== null ? `${Math.round(player.audioDurationMs)} ms` : '-'}
 					</span>
 				</div>

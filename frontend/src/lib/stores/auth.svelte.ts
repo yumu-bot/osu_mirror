@@ -4,11 +4,10 @@ class AuthStore {
 	token = $state<string>('');
 	ready = $state<boolean>(false);
 
-	constructor() {
-		if (typeof window !== 'undefined') {
-			this.token = localStorage.getItem(STORAGE_KEY) || '';
-			this.ready = true;
-		}
+	init() {
+		if (this.ready || typeof window === 'undefined') return;
+		this.token = localStorage.getItem(STORAGE_KEY) || '';
+		this.ready = true;
 	}
 
 	get isAuthenticated(): boolean {
