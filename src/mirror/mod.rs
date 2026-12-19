@@ -19,6 +19,12 @@ use crate::{
 use error::MirrorError;
 use model::UpstreamSnapshot;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CacheAccess {
+    ReadOnly,
+    AllowQueue,
+}
+
 #[derive(Clone)]
 pub struct Mirror {
     pub db: Db,
@@ -35,7 +41,11 @@ impl Mirror {
         }
     }
 
-    pub async fn request_set(&self, id: u32) -> Result<BeatmapsetRow, MirrorError> {
+    pub async fn request_set(
+        &self,
+        id: u32,
+        access: CacheAccess,
+    ) -> Result<BeatmapsetRow, MirrorError> {
         if id == 0 {
             return Err(MirrorError::Invalid("invalid set id".into()));
         }
@@ -50,6 +60,9 @@ impl Mirror {
             if set.source == SetSource::Upload && !set.update_enabled {
                 return Err(MirrorError::Unavailable);
             }
+        }
+        if access == CacheAccess::ReadOnly {
+            return Err(MirrorError::Unavailable);
         }
         let mut spec = JobSpec::new(JobKind::PrepareSet, format!("prepare:{id}"), None);
         spec.metadata = json!({"official_set_id":id,"admin":false});
@@ -69,7 +82,11 @@ impl Mirror {
         Ok(set)
     }
 
-    pub async fn request_beatmap(&self, id: u32) -> Result<BeatmapsetRow, MirrorError> {
+    pub async fn request_beatmap(
+        &self,
+        id: u32,
+        access: CacheAccess,
+    ) -> Result<BeatmapsetRow, MirrorError> {
         if id == 0 {
             return Err(MirrorError::Invalid("invalid beatmap id".into()));
         }
@@ -78,8 +95,12 @@ impl Mirror {
                 .request_set(
                     u32::try_from(set.official_set_id)
                         .map_err(|_| MirrorError::Invalid("invalid stored set id".into()))?,
+                    access,
                 )
                 .await;
+        }
+        if access == CacheAccess::ReadOnly {
+            return Err(MirrorError::Unavailable);
         }
         if let Some(query) = self.db.find_api_query(&format!("resolve:{id}")).await? {
             if query
@@ -98,7 +119,7 @@ impl Mirror {
                     .and_then(|id| u32::try_from(id).ok())
             {
                 // 历史解析结果只能触发准备, 不能替代当前索引中的难度映射.
-                self.request_set(set_id).await?;
+                self.request_set(set_id, access).await?;
                 return Err(MirrorError::Unavailable);
             }
         }
@@ -283,7 +304,7 @@ impl Mirror {
         video: bool,
         ttl: Duration,
     ) -> Result<Arc<Archive>, MirrorError> {
-        let set = self.request_set(official_id).await?;
+        let set = self.request_set(official_id, CacheAccess::ReadOnly).await?;
         let files = self.db.set_files(set.id).await?;
         let selected: Vec<_> = files
             .into_iter()
@@ -343,7 +364,9 @@ impl Mirror {
         kind: model::ResourceKind,
         ttl: Duration,
     ) -> Result<model::ResourceFile, MirrorError> {
-        let set = self.request_beatmap(beatmap_id).await?;
+        let set = self
+            .request_beatmap(beatmap_id, CacheAccess::ReadOnly)
+            .await?;
         let map = self
             .db
             .resolve_beatmap(beatmap_id as i64)
@@ -376,7 +399,9 @@ impl Mirror {
         name: &str,
         ttl: Duration,
     ) -> Result<model::ResourceFile, MirrorError> {
-        let set = self.request_beatmap(beatmap_id).await?;
+        let set = self
+            .request_beatmap(beatmap_id, CacheAccess::ReadOnly)
+            .await?;
         let map = self
             .db
             .resolve_beatmap(beatmap_id as i64)
@@ -441,6 +466,7 @@ impl Mirror {
         &self,
         token: LeaseToken,
         ids: &[u32],
+        access: CacheAccess,
         video: bool,
         ttl: Duration,
     ) -> Result<Arc<Archive>, MirrorError> {
@@ -453,7 +479,7 @@ impl Mirror {
         }
         let mut unavailable = false;
         for id in ids {
-            match self.request_set(*id).await {
+            match self.request_set(*id, access).await {
                 Ok(_) => {}
                 Err(MirrorError::Unavailable) => unavailable = true,
                 Err(error) => return Err(error),

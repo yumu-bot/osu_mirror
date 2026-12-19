@@ -63,6 +63,8 @@
 	let cacheDialogOpen = $state(false);
 	let cacheSetId = $state('');
 	let cacheLoading = $state(false);
+	let cacheError = $state('');
+	let cacheSuccess = $state('');
 
 	let uploadDialogOpen = $state(false);
 	let uploadSetId = $state('');
@@ -176,24 +178,30 @@
 
 	async function handleCacheSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		const id = Number(cacheSetId.trim());
+		if (cacheLoading || cacheSuccess) return;
+		const id = Number(cacheSetId);
 		if (!Number.isInteger(id) || id <= 0) {
-			error = '请输入有效的官方 Beatmapset ID';
+			cacheError = '请输入有效的官方 Beatmapset ID';
 			return;
 		}
 		cacheLoading = true;
-		error = '';
-		const { data, error: err } = await api.POST('/api/admin/beatmapsets/{id}/cache', {
-			params: { path: { id } }
-		});
-		cacheLoading = false;
-		if (err) {
-			error = formatApiError(err, '提交缓存任务失败');
+		cacheError = '';
+		try {
+			const { data, error: err, response } = await api.POST('/api/admin/beatmapsets/{id}/cache', {
+				params: { path: { id } }
+			});
+			if (!response.ok) {
+				cacheError = formatApiError(err, '提交缓存任务失败');
+				return;
+			}
+			cacheSuccess = `谱面集 #${id} 的缓存任务已提交${data?.job_id ? `, 任务 #${data.job_id}` : ''}`;
+			cacheSetId = '';
+		} catch {
+			cacheError = '未能确认提交结果, 请检查网络连接和任务列表';
 			return;
+		} finally {
+			cacheLoading = false;
 		}
-		cacheDialogOpen = false;
-		cacheSetId = '';
-		feedback = `已提交缓存任务 #${data?.job_id ?? ''}`;
 		await load();
 	}
 
@@ -304,7 +312,13 @@
 		</form>
 
 		<div class="flex flex-wrap items-center gap-2">
-			<Button size="sm" variant="outline" onclick={() => (cacheDialogOpen = true)} class="gap-1.5">
+			<Button size="sm" variant="outline" onclick={() => {
+				if (!cacheLoading) {
+					cacheError = '';
+					cacheSuccess = '';
+				}
+				cacheDialogOpen = true;
+			}} class="gap-1.5">
 				<Plus class="size-3.5" />
 				主动缓存
 			</Button>
@@ -513,18 +527,27 @@
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
 			<Dialog.Title>主动缓存谱面集</Dialog.Title>
-			<Dialog.Description>输入官方 osu! Beatmapset ID 以提交下载缓存任务</Dialog.Description>
+			<Dialog.Description>{cacheSuccess || '输入官方 osu! Beatmapset ID 以提交下载缓存任务'}</Dialog.Description>
 		</Dialog.Header>
-		<form onsubmit={handleCacheSubmit} class="space-y-4">
-			<div class="space-y-2">
-				<Label for="cache-set-id">Beatmapset ID</Label>
-				<Input id="cache-set-id" type="number" placeholder="例如 123456" bind:value={cacheSetId} />
-			</div>
+		{#if cacheSuccess}
 			<Dialog.Footer>
-				<Button type="button" variant="outline" onclick={() => (cacheDialogOpen = false)}>取消</Button>
-				<Button type="submit" disabled={cacheLoading}>{cacheLoading ? '提交中...' : '提交'}</Button>
+				<Button onclick={() => (cacheDialogOpen = false)}>完成</Button>
 			</Dialog.Footer>
-		</form>
+		{:else}
+			<form onsubmit={handleCacheSubmit} class="space-y-4">
+				<div class="space-y-2">
+					<Label for="cache-set-id">Beatmapset ID</Label>
+					<Input id="cache-set-id" type="number" placeholder="例如 123456" bind:value={cacheSetId} disabled={cacheLoading} />
+					{#if cacheError}
+						<p role="alert" class="text-sm text-destructive">{cacheError}</p>
+					{/if}
+				</div>
+				<Dialog.Footer>
+					<Button type="button" variant="outline" onclick={() => (cacheDialogOpen = false)}>取消</Button>
+					<Button type="submit" disabled={cacheLoading}>{cacheLoading ? '提交中...' : '提交'}</Button>
+				</Dialog.Footer>
+			</form>
+		{/if}
 	</Dialog.Content>
 </Dialog.Root>
 

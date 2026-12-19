@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     db::{ApiQueryState, BeatmapsetRow, DbError, JobKind, JobRow, JobState},
     jobs::Jobs,
-    mirror::{error::MirrorError, model::ResourceKind},
+    mirror::{CacheAccess, error::MirrorError, model::ResourceKind},
     storage::archive::Archive,
 };
 
@@ -39,10 +39,11 @@ use super::{
 )]
 pub async fn get_beatmapset(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
 ) -> Result<Json<BeatmapsetInfo>, WebError> {
     let mirror = &state.jobs.mirror;
-    let row = match mirror.request_set(id).await {
+    let row = match mirror.request_set(id, access).await {
         Ok(set) => set,
         Err(MirrorError::Unavailable) => {
             return Err(classify_set_unavailable(&state.jobs, id).await);
@@ -72,6 +73,7 @@ pub async fn get_beatmapset(
 )]
 pub async fn download_set(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
     Query(query): Query<VideoQuery>,
     request: Request,
@@ -79,7 +81,7 @@ pub async fn download_set(
     let head_only = *request.method() == Method::HEAD;
     let video = query.video.unwrap_or(true);
     let mirror = &state.jobs.mirror;
-    let set = match mirror.request_set(id).await {
+    let set = match mirror.request_set(id, access).await {
         Ok(set) => set,
         Err(MirrorError::Unavailable) => {
             return Err(classify_set_unavailable(&state.jobs, id).await);
@@ -130,6 +132,7 @@ pub async fn download_set(
 )]
 pub async fn download_beatmap(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
     Query(query): Query<VideoQuery>,
     request: Request,
@@ -137,7 +140,7 @@ pub async fn download_beatmap(
     let head_only = *request.method() == Method::HEAD;
     let video = query.video.unwrap_or(true);
     let mirror = &state.jobs.mirror;
-    let set = match mirror.request_beatmap(id).await {
+    let set = match mirror.request_beatmap(id, access).await {
         Ok(set) => set,
         Err(MirrorError::Unavailable) => {
             return Err(classify_beatmap_unavailable(&state.jobs, id, ResourceLookup::Any).await);
@@ -186,6 +189,7 @@ pub async fn download_beatmap(
 )]
 pub async fn create_pack(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Json(body): Json<PackRequest>,
 ) -> Result<Json<PackDescription>, WebError> {
     let mirror = &state.jobs.mirror;
@@ -203,7 +207,7 @@ pub async fn create_pack(
     }
     let mut missing = Vec::new();
     for &id in &ids {
-        match mirror.request_set(id).await {
+        match mirror.request_set(id, access).await {
             Ok(_) => {}
             Err(MirrorError::Unavailable) => missing.push(id),
             Err(err) => return Err(err.into()),
@@ -261,6 +265,7 @@ pub async fn create_pack(
 )]
 pub async fn download_pack(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Response, WebError> {
@@ -277,7 +282,7 @@ pub async fn download_pack(
     let ttl = lease_ttl(&state.jobs);
     let guard =
         ReadGuard::begin(mirror, ttl, state.shutdown.clone(), state.cleanup.clone()).await?;
-    let archive = match mirror.pack(guard.token(), &ids, video, ttl).await {
+    let archive = match mirror.pack(guard.token(), &ids, access, video, ttl).await {
         Ok(archive) => archive,
         Err(MirrorError::Unavailable) => {
             guard.finish().await;
@@ -323,12 +328,14 @@ pub async fn download_pack(
 )]
 pub async fn download_background(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, WebError> {
     resource_download(
         &state,
+        access,
         id,
         ResourceKind::Background,
         method == Method::HEAD,
@@ -356,12 +363,14 @@ pub async fn download_background(
 )]
 pub async fn download_video(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, WebError> {
     resource_download(
         &state,
+        access,
         id,
         ResourceKind::Video,
         method == Method::HEAD,
@@ -389,12 +398,14 @@ pub async fn download_video(
 )]
 pub async fn download_osu(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, WebError> {
     resource_download(
         &state,
+        access,
         id,
         ResourceKind::Osu,
         method == Method::HEAD,
@@ -422,12 +433,14 @@ pub async fn download_osu(
 )]
 pub async fn download_audio(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path(id): Path<u32>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, WebError> {
     resource_download(
         &state,
+        access,
         id,
         ResourceKind::Audio,
         method == Method::HEAD,
@@ -458,13 +471,22 @@ pub async fn download_audio(
 )]
 pub async fn download_file(
     State(state): State<AppState>,
+    Extension(access): Extension<CacheAccess>,
     Path((id, name)): Path<(u32, String)>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, WebError> {
     let normalized = crate::storage::normalize_path(&name)
         .map_err(|_| WebError::BadRequest("invalid file path".into()))?;
-    file_download(&state, id, &normalized, method == Method::HEAD, &headers).await
+    file_download(
+        &state,
+        access,
+        id,
+        &normalized,
+        method == Method::HEAD,
+        &headers,
+    )
+    .await
 }
 
 /// 查询谱面集准备任务或谱面解析任务的状态.
@@ -565,13 +587,14 @@ async fn serve_archive(
 
 async fn resource_download(
     state: &AppState,
+    access: CacheAccess,
     beatmap_id: u32,
     kind: ResourceKind,
     head_only: bool,
     headers: &HeaderMap,
 ) -> Result<Response, WebError> {
     let mirror = &state.jobs.mirror;
-    if let Err(err) = mirror.request_beatmap(beatmap_id).await {
+    if let Err(err) = mirror.request_beatmap(beatmap_id, access).await {
         return Err(match err {
             MirrorError::Unavailable => {
                 classify_beatmap_unavailable(&state.jobs, beatmap_id, ResourceLookup::Kind(kind))
@@ -617,13 +640,14 @@ async fn resource_download(
 
 async fn file_download(
     state: &AppState,
+    access: CacheAccess,
     beatmap_id: u32,
     name: &str,
     head_only: bool,
     headers: &HeaderMap,
 ) -> Result<Response, WebError> {
     let mirror = &state.jobs.mirror;
-    if let Err(err) = mirror.request_beatmap(beatmap_id).await {
+    if let Err(err) = mirror.request_beatmap(beatmap_id, access).await {
         return Err(match err {
             MirrorError::Unavailable => {
                 classify_beatmap_unavailable(&state.jobs, beatmap_id, ResourceLookup::File(name))

@@ -77,13 +77,19 @@ pub struct BeatmapsetInfo {
     pub artist: String,
     pub creator: String,
     pub status: String,
+    pub last_updated: Option<DateTime<Utc>>,
+    pub beatmaps: Vec<BeatmapInfo>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminBeatmapsetInfo {
+    #[serde(flatten)]
+    pub info: BeatmapsetInfo,
     pub source: String,
     pub ready: bool,
     pub incomplete: bool,
     pub checksum_failed: Option<bool>,
     pub update_enabled: bool,
-    pub last_updated: Option<DateTime<Utc>>,
-    pub beatmaps: Vec<BeatmapInfo>,
 }
 
 impl BeatmapsetInfo {
@@ -103,15 +109,6 @@ impl BeatmapsetInfo {
                 .clone()
                 .unwrap_or_else(|| set.creator.clone()),
             status: set.status.clone(),
-            source: match set.source {
-                SetSource::Official => "official",
-                SetSource::Upload => "upload",
-            }
-            .into(),
-            ready: set.ready,
-            incomplete: set.metadata["incomplete"] == true,
-            checksum_failed: set.metadata["checksum_failed"].as_bool(),
-            update_enabled: set.update_enabled,
             last_updated: set.last_updated,
             beatmaps: beatmaps
                 .iter()
@@ -121,6 +118,23 @@ impl BeatmapsetInfo {
                     mode: m.mode,
                 })
                 .collect(),
+        }
+    }
+}
+
+impl AdminBeatmapsetInfo {
+    pub fn from_rows(set: &BeatmapsetRow, beatmaps: &[BeatmapRow]) -> Self {
+        Self {
+            info: BeatmapsetInfo::from_rows(set, beatmaps),
+            source: match set.source {
+                SetSource::Official => "official",
+                SetSource::Upload => "upload",
+            }
+            .into(),
+            ready: set.ready,
+            incomplete: set.metadata["incomplete"] == true,
+            checksum_failed: set.metadata["checksum_failed"].as_bool(),
+            update_enabled: set.update_enabled,
         }
     }
 }

@@ -1,8 +1,11 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    net::SocketAddr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use axum::{
     Json,
-    extract::{Path, Query, Request, State},
+    extract::{ConnectInfo, Path, Query, Request, State},
     http::StatusCode,
     middleware::Next,
     response::Response,
@@ -17,22 +20,29 @@ use crate::{
     jobs::error::JobsError,
 };
 
-use super::{AppState, RequestId, error::WebError, is_admin_authorized, model::*};
+use super::{
+    AppState, RequestId, auth_blocked, authenticate, client_ip, error::WebError, model::*,
+};
 
 static UPLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub async fn guard(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Result<Response, WebError> {
+    let ip = client_ip(request.headers(), peer);
+    let ok = match authenticate(&state, ip, request.headers()) {
+        Ok(ok) => ok,
+        Err(wait) => return Ok(auth_blocked(wait)),
+    };
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let request_id = request
         .extensions()
         .get::<RequestId>()
         .map_or_else(|| "unknown".to_owned(), |id| id.0.clone());
-    let ok = is_admin_authorized(request.headers(), &state.jobs.config.web.admin_token);
     if !ok {
         tracing::warn!(
             request_id = %request_id,
@@ -113,7 +123,7 @@ pub(super) async fn audit(
     params(("id" = u32, Path, description = "beatmapset id")),
     request_body = PatchBeatmapset,
     responses(
-        (status = 200, body = BeatmapsetInfo),
+        (status = 200, body = AdminBeatmapsetInfo),
         (status = 404, body = ErrorBody),
         (status = 401, body = ErrorBody),
     ),
@@ -123,7 +133,7 @@ pub async fn patch_beatmapset(
     State(state): State<AppState>,
     Path(id): Path<u32>,
     Json(body): Json<PatchBeatmapset>,
-) -> Result<Json<BeatmapsetInfo>, WebError> {
+) -> Result<Json<AdminBeatmapsetInfo>, WebError> {
     let db = &state.jobs.mirror.db;
     let Some(row) = db.get_set_by_official(id as i64).await? else {
         return Err(WebError::not_found(MissingReason::Missing));
@@ -141,7 +151,7 @@ pub async fn patch_beatmapset(
         .await?;
     audit(&state, "patch_set", "beatmapset", Some(row.id)).await;
     let beatmaps = db.set_beatmaps(row.id).await?;
-    Ok(Json(BeatmapsetInfo::from_rows(&patched, &beatmaps)))
+    Ok(Json(AdminBeatmapsetInfo::from_rows(&patched, &beatmaps)))
 }
 
 /// 禁用或永久删除指定谱面集.
@@ -184,7 +194,7 @@ pub async fn delete_beatmapset(
     tag = "admin",
     params(("id" = u32, Path, description = "beatmapset id")),
     responses(
-        (status = 200, body = BeatmapsetInfo),
+        (status = 200, body = AdminBeatmapsetInfo),
         (status = 404, body = ErrorBody),
         (status = 401, body = ErrorBody),
     ),
@@ -193,7 +203,7 @@ pub async fn delete_beatmapset(
 pub async fn restore_beatmapset(
     State(state): State<AppState>,
     Path(id): Path<u32>,
-) -> Result<Json<BeatmapsetInfo>, WebError> {
+) -> Result<Json<AdminBeatmapsetInfo>, WebError> {
     let db = &state.jobs.mirror.db;
     let Some(row) = db.get_set_by_official(id as i64).await? else {
         return Err(WebError::not_found(MissingReason::Missing));
@@ -201,7 +211,7 @@ pub async fn restore_beatmapset(
     let restored = db.restore_set(row.id).await?;
     audit(&state, "restore_set", "beatmapset", Some(row.id)).await;
     let beatmaps = db.set_beatmaps(row.id).await?;
-    Ok(Json(BeatmapsetInfo::from_rows(&restored, &beatmaps)))
+    Ok(Json(AdminBeatmapsetInfo::from_rows(&restored, &beatmaps)))
 }
 
 /// 提交指定谱面集的更新检查任务.

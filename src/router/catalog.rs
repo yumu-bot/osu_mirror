@@ -92,12 +92,12 @@ fn order_clause(
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(sort))
         .map(|(_, expression)| *expression)
-        .ok_or_else(|| WebError::BadRequest(format!("invalid sort: {sort}")))?;
+        .ok_or_else(|| WebError::BadRequest("invalid sort".into()))?;
     let desc = match order.map(str::trim).filter(|value| !value.is_empty()) {
         None => default_desc,
         Some(value) if value.eq_ignore_ascii_case("asc") => false,
         Some(value) if value.eq_ignore_ascii_case("desc") => true,
-        Some(value) => return Err(WebError::BadRequest(format!("invalid order: {value}"))),
+        Some(_) => return Err(WebError::BadRequest("invalid order".into())),
     };
     Ok(format!(
         "{expression} {} NULLS LAST, {tie_breaker}",

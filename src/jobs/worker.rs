@@ -556,7 +556,11 @@ impl Jobs {
             .as_u64()
             .and_then(|id| u32::try_from(id).ok())
             .ok_or_else(|| JobsError::Invalid("invalid resolved set".into()))?;
-        match self.mirror.request_set(id).await {
+        match self
+            .mirror
+            .request_set(id, crate::mirror::CacheAccess::AllowQueue)
+            .await
+        {
             Ok(_) | Err(MirrorError::Unavailable) => {}
             Err(error) => return Err(error.into()),
         }
