@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { goto, snapshot } from '$app/navigation';
 	import { page } from '$app/state';
-	import GlobalAudioPlayer from '#lib/components/GlobalAudioPlayer.svelte';
 	import { parseSearch } from '#lib/publicSearch';
 	import { globalAudio } from '#lib/stores/globalAudio.svelte';
 	import { Search } from '@lucide/svelte';
@@ -78,7 +77,6 @@
 		{/if}
 		{@render children()}
 	</main>
-	<GlobalAudioPlayer />
 </div>
 
 <style>

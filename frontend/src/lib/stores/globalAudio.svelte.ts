@@ -3,6 +3,17 @@ export interface GlobalAudioMeta {
 	subtitle?: string;
 }
 
+type AudioCommand =
+	| ['pause' | 'close']
+	| ['seek' | 'setVolume' | 'setPlaybackRate', number]
+	| ['setMuted', boolean];
+type AudioMessage =
+	| { type: 'hello' }
+	| { type: 'control'; owner: string; command: AudioCommand }
+	| { type: 'state'; owner: string; state: ReturnType<GlobalAudioStore['snapshot']> };
+
+const audioKey = 'osu-global-audio-v1';
+
 class GlobalAudioStore {
 	src = $state<string | null>(null);
 	title = $state('');
@@ -17,44 +28,147 @@ class GlobalAudioStore {
 	error = $state('');
 
 	private el: HTMLAudioElement | null = null;
+	private channel?: BroadcastChannel;
+	private owner = $state('');
+	private local = $state(false);
+
+	snapshot() {
+		const { src, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error } = this;
+		return { src, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error };
+	}
+
+	broadcast() {
+		if (this.local) {
+			this.channel?.postMessage({ type: 'state', owner: this.owner, state: this.snapshot() });
+		}
+	}
+
+	private claim() {
+		// 同时点播时, 所有标签页按相同顺序选出唯一的音源.
+		const timestamp = Math.max(Date.now(), Number(this.owner.split(':')[0]) + 1);
+		this.owner = `${timestamp}:${Math.random()}`;
+		this.local = true;
+	}
+
+	private forward(command: AudioCommand) {
+		if (this.local || !this.channel) return false;
+		if (!this.owner || !this.playing) {
+			if (this.src) this.claim();
+			return false;
+		}
+		this.channel.postMessage({ type: 'control', owner: this.owner, command });
+		return true;
+	}
+
+	connect() {
+		const start = () => {
+			if (!('BroadcastChannel' in window)) return;
+			this.channel = new BroadcastChannel(audioKey);
+			this.channel.onmessage = ({ data }: MessageEvent<AudioMessage>) => {
+				if (data.type === 'hello') {
+					this.broadcast();
+				} else if (data.type === 'control') {
+					if (!this.local || data.owner !== this.owner) return;
+					const [action, value] = data.command;
+					if (action === 'pause') this.pause();
+					else if (action === 'close') this.close();
+					else if (action === 'setMuted') this.setMuted(value);
+					else if (typeof value === 'number') this[action](value);
+				} else if (data.type === 'state' && data.owner >= this.owner) {
+					this.local = false;
+					this.owner = data.owner;
+					this.releaseAudio();
+					Object.assign(this, data.state);
+				}
+			};
+			this.channel.postMessage({ type: 'hello' });
+		};
+		const stop = () => {
+			this.currentTime = this.getLiveCurrentTime();
+			this.playing = false;
+			this.broadcast();
+			try {
+				if (this.visible) sessionStorage.setItem(audioKey, JSON.stringify(this.snapshot()));
+				else sessionStorage.removeItem(audioKey);
+			} catch { /* 浏览器可能禁用存储 */ }
+			this.releaseAudio();
+			this.channel?.close();
+			this.channel = undefined;
+			this.local = false;
+			this.owner = '';
+		};
+		try {
+			const saved = sessionStorage.getItem(audioKey);
+			const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
+			if (saved && navigation?.type === 'reload') {
+				Object.assign(this, JSON.parse(saved), { playing: false, error: '' });
+				this.owner = `0:${Math.random()}`;
+				this.local = true;
+			}
+		} catch { /* 存储不可用时保持初始状态 */ }
+		start();
+		const restore = (event: PageTransitionEvent) => {
+			if (event.persisted) start();
+		};
+		window.addEventListener('pagehide', stop);
+		window.addEventListener('pageshow', restore);
+		return () => {
+			window.removeEventListener('pagehide', stop);
+			window.removeEventListener('pageshow', restore);
+			stop();
+		};
+	}
+
+	private releaseAudio() {
+		if (!this.el) return;
+		this.el.pause();
+		this.el.removeAttribute('src');
+		this.el.load();
+		this.el = null;
+	}
 
 	private getAudio(): HTMLAudioElement | null {
 		if (typeof window === 'undefined') return null;
 		if (!this.el) {
 			const audio = new Audio();
+			const listen = (event: string, handler: () => void) => {
+				audio.addEventListener(event, () => {
+					if (this.el === audio) handler();
+				});
+			};
 			audio.preload = 'metadata';
 			audio.volume = this.volume;
 			audio.muted = this.muted;
 			audio.playbackRate = this.playbackRate;
 
-			audio.addEventListener('play', () => {
+			listen('play', () => {
 				this.playing = true;
 				this.visible = true;
 				this.error = '';
 			});
-			audio.addEventListener('pause', () => {
+			listen('pause', () => {
 				this.playing = false;
 			});
-			audio.addEventListener('ended', () => {
+			listen('ended', () => {
 				this.playing = false;
 			});
-			audio.addEventListener('timeupdate', () => {
+			listen('timeupdate', () => {
 				this.currentTime = audio.currentTime || 0;
 			});
-			audio.addEventListener('loadedmetadata', () => {
+			listen('loadedmetadata', () => {
 				this.duration = Number.isFinite(audio.duration) ? audio.duration : 0;
 			});
-			audio.addEventListener('durationchange', () => {
+			listen('durationchange', () => {
 				this.duration = Number.isFinite(audio.duration) ? audio.duration : 0;
 			});
-			audio.addEventListener('volumechange', () => {
+			listen('volumechange', () => {
 				this.volume = audio.volume;
 				this.muted = audio.muted;
 			});
-			audio.addEventListener('ratechange', () => {
+			listen('ratechange', () => {
 				this.playbackRate = audio.playbackRate;
 			});
-			audio.addEventListener('error', () => {
+			listen('error', () => {
 				this.playing = false;
 				this.error = '音频加载失败';
 			});
@@ -83,7 +197,7 @@ class GlobalAudioStore {
 			this.subtitle = meta.subtitle ?? '';
 		}
 
-		if (this.src !== url) {
+		if (this.src !== url || !audio.hasAttribute('src')) {
 			this.src = url;
 			this.currentTime = 0;
 			this.duration = 0;
@@ -102,26 +216,29 @@ class GlobalAudioStore {
 	}
 
 	async play(url?: string, meta?: GlobalAudioMeta, startTime?: number): Promise<void> {
+		const source = url ?? this.src;
+		if (!source) return;
+		this.claim();
+		if (!this.el && source === this.src && startTime === undefined) {
+			startTime = this.duration && this.currentTime >= this.duration ? 0 : this.currentTime;
+		}
 		const audio = this.getAudio();
 		if (!audio) return;
 
-		if (url) {
-			this.load(url, meta, startTime);
-		} else if (startTime !== undefined && Number.isFinite(startTime)) {
-			this.seek(startTime);
-		}
+		this.load(source, meta, startTime);
 
 		this.visible = true;
 		try {
 			await audio.play();
 		} catch (e) {
-			if ((e as DOMException)?.name !== 'AbortError') {
+			if (this.el === audio && (e as DOMException)?.name !== 'AbortError') {
 				this.error = '无法播放音频';
 			}
 		}
 	}
 
 	pause(): void {
+		if (this.forward(['pause'])) return;
 		this.el?.pause();
 	}
 
@@ -138,11 +255,10 @@ class GlobalAudioStore {
 	}
 
 	seek(timeSec: number): void {
-		const audio = this.el;
-		if (!audio || !Number.isFinite(timeSec)) return;
+		if (!Number.isFinite(timeSec) || this.forward(['seek', timeSec])) return;
 		const clamped = Math.max(0, this.duration > 0 ? Math.min(timeSec, this.duration) : timeSec);
 		try {
-			audio.currentTime = clamped;
+			if (this.el) this.el.currentTime = clamped;
 			this.currentTime = clamped;
 		} catch {
 			// ignore
@@ -150,17 +266,15 @@ class GlobalAudioStore {
 	}
 
 	setVolume(value: number): void {
+		if (this.forward(['setVolume', value])) return;
 		const clamped = Math.max(0, Math.min(1, value));
 		this.volume = clamped;
-		if (this.el) {
-			this.el.volume = clamped;
-			if (clamped > 0 && this.el.muted) {
-				this.el.muted = false;
-			}
-		}
+		if (this.el) this.el.volume = clamped;
+		if (clamped > 0 && this.muted) this.setMuted(false);
 	}
 
 	setMuted(muted: boolean): void {
+		if (this.forward(['setMuted', muted])) return;
 		this.muted = muted;
 		if (this.el) {
 			this.el.muted = muted;
@@ -168,6 +282,7 @@ class GlobalAudioStore {
 	}
 
 	setPlaybackRate(rate: number): void {
+		if (this.forward(['setPlaybackRate', rate])) return;
 		if (!Number.isFinite(rate) || rate <= 0) return;
 		this.playbackRate = rate;
 		if (this.el) {
@@ -176,11 +291,8 @@ class GlobalAudioStore {
 	}
 
 	close(): void {
-		if (this.el) {
-			this.el.pause();
-			this.el.removeAttribute('src');
-			this.el.load();
-		}
+		if (this.forward(['close'])) return;
+		this.releaseAudio();
 		this.src = null;
 		this.playing = false;
 		this.currentTime = 0;

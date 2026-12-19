@@ -22,7 +22,7 @@
 			: undefined}
 		style:background-size="cover"
 		style:background-position="center"
-		class="fixed right-4 bottom-4 left-4 z-40 rounded-2xl border border-white/10 bg-[#232229]/95 p-3.5 text-zinc-100 shadow-2xl shadow-black/50 backdrop-blur-md [color-scheme:dark] sm:left-auto sm:w-84"
+		class="fixed right-4 bottom-4 left-4 z-40 rounded-2xl border border-white/10 bg-[#232229]/95 bg-clip-padding p-3.5 text-zinc-100 shadow-2xl shadow-black/50 backdrop-blur-md [color-scheme:dark] sm:left-auto sm:w-84"
 	>
 		<div class="flex items-start justify-between gap-2.5">
 			<div class="flex min-w-0 items-center gap-2.5">
