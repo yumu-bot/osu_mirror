@@ -187,7 +187,7 @@ fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
         && let Some(ip) = headers
             .get_all("x-forwarded-for")
             .iter()
-            .last()
+            .next_back()
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.rsplit(',').next()?.trim().parse::<IpAddr>().ok())
     {
