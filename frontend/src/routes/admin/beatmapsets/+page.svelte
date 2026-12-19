@@ -31,6 +31,8 @@
 		keyword: '',
 		source: '',
 		readyFilter: '',
+		incompleteFilter: '',
+		checksumFilter: '',
 		disabledFilter: '',
 		statusFilter: '',
 		pageNum: 1,
@@ -40,6 +42,8 @@
 	let keyword = $state(saved.keyword);
 	let source = $state(saved.source);
 	let readyFilter = $state(saved.readyFilter);
+	let incompleteFilter = $state(saved.incompleteFilter);
+	let checksumFilter = $state(saved.checksumFilter);
 	let disabledFilter = $state(saved.disabledFilter);
 	let statusFilter = $state(saved.statusFilter);
 	let pageNum = $state(saved.pageNum);
@@ -50,6 +54,8 @@
 			keyword,
 			source,
 			readyFilter,
+			incompleteFilter,
+			checksumFilter,
 			disabledFilter,
 			statusFilter,
 			pageNum,
@@ -95,6 +101,8 @@
 		if (source) query.source = source;
 		if (readyFilter === 'true') query.ready = true;
 		if (readyFilter === 'false') query.ready = false;
+		if (incompleteFilter) query.incomplete = incompleteFilter === 'true';
+		if (checksumFilter) query.checksum_failed = checksumFilter === 'true';
 		if (disabledFilter === 'true') query.disabled = true;
 		if (disabledFilter === 'false') query.disabled = false;
 		if (statusFilter) query.status = statusFilter;
@@ -287,6 +295,32 @@
 				<option value="">全部就绪状态</option>
 				<option value="true">就绪</option>
 				<option value="false">未就绪</option>
+			</select>
+			<select
+				class="h-9 rounded-md border bg-background px-2.5 text-sm"
+				aria-label="完整性"
+				bind:value={incompleteFilter}
+				onchange={() => {
+					pageNum = 1;
+					load();
+				}}
+			>
+				<option value="">全部完整性状态</option>
+				<option value="false">完整</option>
+				<option value="true">不完整</option>
+			</select>
+			<select
+				class="h-9 rounded-md border bg-background px-2.5 text-sm"
+				aria-label="校验状态"
+				bind:value={checksumFilter}
+				onchange={() => {
+					pageNum = 1;
+					load();
+				}}
+			>
+				<option value="">全部校验状态</option>
+				<option value="false">校验通过</option>
+				<option value="true">校验不通过</option>
 			</select>
 			<select
 				class="h-9 rounded-md border bg-background px-2.5 text-sm"

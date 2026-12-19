@@ -220,6 +220,7 @@
 	function toggleAudio(bm: BeatmapInfo) {
 		if (!detail) return;
 		globalAudio.toggle(publicAudioUrl(bm.beatmap_id), {
+			sid: detail.id,
 			title: detail.title,
 			subtitle: `${detail.artist} · [${bm.difficulty}]`
 		});

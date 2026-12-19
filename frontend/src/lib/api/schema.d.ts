@@ -2400,6 +2400,8 @@ export interface operations {
     list_beatmapsets: {
         parameters: {
             query?: {
+                incomplete?: boolean;
+                checksum_failed?: boolean;
                 page?: number;
                 page_size?: number;
                 keyword?: string;

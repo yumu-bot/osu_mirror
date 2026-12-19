@@ -292,6 +292,8 @@ pub struct BeatmapsetDetail {
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct BeatmapsetListQuery {
+    pub incomplete: Option<bool>,
+    pub checksum_failed: Option<bool>,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
     pub keyword: Option<String>,
@@ -580,6 +582,8 @@ fn push_file_keyword(qb: &mut QueryBuilder<'_, Postgres>, keyword: &str) {
 struct BeatmapsetFilters {
     scope: SetScopeFilters,
     keyword: Option<String>,
+    incomplete: Option<bool>,
+    checksum_failed: Option<bool>,
 }
 
 impl BeatmapsetFilters {
@@ -587,6 +591,8 @@ impl BeatmapsetFilters {
         Ok(Self {
             scope: SetScopeFilters::from_beatmapset_query(query)?,
             keyword: normalize_text(query.keyword.clone()),
+            incomplete: query.incomplete,
+            checksum_failed: query.checksum_failed,
         })
     }
 
@@ -594,6 +600,14 @@ impl BeatmapsetFilters {
         self.scope.push(qb);
         if let Some(keyword) = self.keyword.as_deref() {
             push_set_keyword(qb, keyword);
+        }
+        if let Some(incomplete) = self.incomplete {
+            qb.push(" AND COALESCE((s.metadata->>'incomplete')::boolean, false) = ")
+                .push_bind(incomplete);
+        }
+        if let Some(checksum_failed) = self.checksum_failed {
+            qb.push(" AND (s.metadata->>'checksum_failed')::boolean = ")
+                .push_bind(checksum_failed);
         }
     }
 }

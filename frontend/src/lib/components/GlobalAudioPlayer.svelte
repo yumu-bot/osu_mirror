@@ -3,7 +3,8 @@
 	import { publicThumbnailUrl } from '#lib/publicBeatmap';
 	import { Play, Pause, Volume2, VolumeX, X, Music } from '@lucide/svelte';
 
-	const bid = $derived(globalAudio.src?.match(/^\/api\/beatmaps\/(\d+)\/audio$/)?.[1]);
+	const bid = $derived(globalAudio.src?.match(/^\/api\/beatmaps\/(\d+)\//)?.[1]);
+	const detailHref = $derived(globalAudio.sid && bid ? `/beatmapsets/${globalAudio.sid}?bid=${bid}` : null);
 	const cover = $derived(bid ? publicThumbnailUrl(Number(bid)) : null);
 
 	function formatTime(sec: number): string {
@@ -40,10 +41,17 @@
 							/>
 						{/key}
 					{/if}
+					{#if detailHref}
+						<a href={detailHref} aria-label="查看谱面详情" class="absolute inset-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-pink-400"></a>
+					{/if}
 				</div>
 				<div class="min-w-0">
 					<div class="truncate text-xs font-semibold text-zinc-100">
-						{globalAudio.title || '音频播放中'}
+						{#if detailHref}
+							<a href={detailHref} class="hover:text-pink-300">{globalAudio.title || '音频播放中'}</a>
+						{:else}
+							{globalAudio.title || '音频播放中'}
+						{/if}
 					</div>
 					{#if globalAudio.subtitle}
 						<div class="truncate text-[11px] text-zinc-400">{globalAudio.subtitle}</div>

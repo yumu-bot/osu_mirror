@@ -72,6 +72,7 @@
 	function beatmapAudioMeta() {
 		if (!beatmap) return { title: '音频预览' };
 		return {
+			sid: beatmap.official_set_id ?? beatmap.set_id,
 			title: beatmap.set_title || beatmap.difficulty,
 			subtitle: `${beatmap.difficulty} · ${beatmap.audio_path ?? ''}`
 		};
@@ -518,6 +519,7 @@
 											type="button"
 											onclick={() =>
 												globalAudio.toggle(fileAudioSrc, {
+													sid: beatmap.official_set_id ?? beatmap.set_id,
 													title: selectedFile.path,
 													subtitle: beatmap.set_title || beatmap.difficulty
 												})}

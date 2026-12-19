@@ -72,6 +72,7 @@
 
 	function toggleCardAudio(item: Card) {
 		globalAudio.toggle(publicAudioUrl(item.bid), {
+			sid: item.sid,
 			title: item.title,
 			subtitle: `${item.artist} · [${item.difficulty}]`
 		});

@@ -1,4 +1,5 @@
 export interface GlobalAudioMeta {
+	sid?: number;
 	title: string;
 	subtitle?: string;
 }
@@ -16,6 +17,7 @@ const audioKey = 'osu-global-audio-v1';
 
 class GlobalAudioStore {
 	src = $state<string | null>(null);
+	sid = $state<number | null>(null);
 	title = $state('');
 	subtitle = $state('');
 	playing = $state(false);
@@ -34,7 +36,7 @@ class GlobalAudioStore {
 
 	snapshot() {
 		const { src, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error } = this;
-		return { src, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error };
+		return { src, sid: this.sid, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error };
 	}
 
 	broadcast() {
@@ -193,6 +195,7 @@ class GlobalAudioStore {
 
 		this.error = '';
 		if (meta) {
+			this.sid = meta.sid ?? null;
 			this.title = meta.title;
 			this.subtitle = meta.subtitle ?? '';
 		}
@@ -294,6 +297,7 @@ class GlobalAudioStore {
 		if (this.forward(['close'])) return;
 		this.releaseAudio();
 		this.src = null;
+		this.sid = null;
 		this.playing = false;
 		this.currentTime = 0;
 		this.duration = 0;
