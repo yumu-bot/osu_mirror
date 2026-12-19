@@ -23,6 +23,7 @@
 		mode: number;
 		difficulty: string;
 		has_background: boolean;
+		has_video: boolean;
 	};
 	interface SearchResponse {
 		items: Card[];
@@ -171,7 +172,7 @@
 			{@const audioUrl = publicAudioUrl(item.bid)}
 			{@const isPlaying = globalAudio.isCurrent(audioUrl) && globalAudio.playing}
 			{@const canPreview = isPreviewModeSupported(item.mode)}
-			{@const includeVideo = isCardVideoEnabled(item.sid)}
+			{@const includeVideo = item.has_video && isCardVideoEnabled(item.sid)}
 			<article
 				class="flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#27262e] transition-colors hover:border-white/20"
 			>
@@ -249,17 +250,19 @@
 							</button>
 						{/if}
 
-						<label
-							class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs text-zinc-300 select-none hover:text-zinc-100"
-						>
-							<input
-								type="checkbox"
-								checked={includeVideo}
-								onchange={(e) => setCardVideo(item.sid, (e.currentTarget as HTMLInputElement).checked)}
-								class="accent-pink-400"
-							/>
-							<span>包含视频</span>
-						</label>
+						{#if item.has_video}
+							<label
+								class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs text-zinc-300 select-none hover:text-zinc-100"
+							>
+								<input
+									type="checkbox"
+									checked={includeVideo}
+									onchange={(e) => setCardVideo(item.sid, (e.currentTarget as HTMLInputElement).checked)}
+									class="accent-pink-400"
+								/>
+								<span>包含视频</span>
+							</label>
+						{/if}
 
 						<a
 							class="ml-auto rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:text-pink-300"

@@ -1275,6 +1275,7 @@ export interface components {
             artist: string;
             beatmaps: components["schemas"]["BeatmapInfo"][];
             creator: string;
+            has_video: boolean;
             /** Format: int32 */
             id: number;
             /** Format: date-time */

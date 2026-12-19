@@ -76,18 +76,18 @@ fn html_csp(scripts: &str) -> anyhow::Result<HeaderValue> {
 }
 
 fn frontend_csp() -> anyhow::Result<HeaderValue> {
-    let mut hashes = String::new();
+    let mut scripts = String::from(" 'wasm-unsafe-eval'");
     if let Some(index) = FrontendAssets::get("index.html") {
         // SvelteKit embeds a build-specific bootstrap script in the static shell.
         let html = std::str::from_utf8(&index.data)?.replace("\r\n", "\n");
         for part in html.split("<script>").skip(1) {
             if let Some((script, _)) = part.split_once("</script>") {
                 let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
-                hashes.push_str(&format!(" 'sha256-{hash}'"));
+                scripts.push_str(&format!(" 'sha256-{hash}'"));
             }
         }
     }
-    html_csp(&hashes)
+    html_csp(&scripts)
 }
 
 async fn serve_frontend(uri: Uri, csp: HeaderValue) -> Response {

@@ -26,6 +26,7 @@ pub(super) struct Card {
     mode: i16,
     difficulty: String,
     has_background: bool,
+    has_video: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -55,7 +56,8 @@ pub(super) async fn search(
         r#"SELECT s.official_set_id AS sid, coalesce(s.title_override, s.title) AS title,
                   coalesce(s.artist_override, s.artist) AS artist,
                   coalesce(s.creator_override, s.creator) AS creator,
-                  b.beatmap_id AS bid, b.mode, b.difficulty, b.has_background
+                  b.beatmap_id AS bid, b.mode, b.difficulty, b.has_background,
+                  EXISTS(SELECT 1 FROM beatmaps WHERE set_id = s.id AND active AND video_path IS NOT NULL) AS has_video
            FROM beatmapsets s
            JOIN LATERAL (
                SELECT beatmap_id, mode, difficulty, background_path IS NOT NULL AS has_background

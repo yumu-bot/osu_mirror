@@ -309,7 +309,7 @@
 						<a
 							class="primary w-full sm:w-auto"
 							download
-							href={publicSetDownloadUrl(detail.id, video)}
+							href={publicSetDownloadUrl(detail.id, detail.has_video && video)}
 						>
 							<Download size={18} />
 							<span>下载</span>
@@ -343,17 +343,19 @@
 							</button>
 						{/if}
 
-						<label
-							class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2.5 text-xs text-zinc-200 select-none sm:ml-auto"
-						>
-							<input
-								type="checkbox"
-								checked={video}
-								onchange={(e) => toggleVideo((e.currentTarget as HTMLInputElement).checked)}
-								class="accent-pink-400"
-							/>
-							<span>包含视频</span>
-						</label>
+						{#if detail.has_video}
+							<label
+								class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2.5 text-xs text-zinc-200 select-none sm:ml-auto"
+							>
+								<input
+									type="checkbox"
+									checked={video}
+									onchange={(e) => toggleVideo((e.currentTarget as HTMLInputElement).checked)}
+									class="accent-pink-400"
+								/>
+								<span>包含视频</span>
+							</label>
+						{/if}
 					</div>
 				</div>
 			</div>

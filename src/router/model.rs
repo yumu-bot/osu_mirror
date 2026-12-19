@@ -80,6 +80,7 @@ pub struct BeatmapsetInfo {
     pub creator: String,
     pub status: String,
     pub last_updated: Option<DateTime<Utc>>,
+    pub has_video: bool,
     pub beatmaps: Vec<BeatmapInfo>,
 }
 
@@ -112,6 +113,7 @@ impl BeatmapsetInfo {
                 .unwrap_or_else(|| set.creator.clone()),
             status: set.status.clone(),
             last_updated: set.last_updated,
+            has_video: beatmaps.iter().any(|m| m.video_path.is_some()),
             beatmaps: beatmaps
                 .iter()
                 .map(|m| BeatmapInfo {
