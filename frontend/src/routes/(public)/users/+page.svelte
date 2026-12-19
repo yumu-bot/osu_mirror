@@ -324,6 +324,12 @@
 	function packDownloadState(index: number): PackDownloadState {
 		return packStates[index] ?? { status: 'idle' };
 	}
+	function beatmapUrl(sid: number, bid: number | null, video: boolean) {
+		const params = new URLSearchParams();
+		if (bid) params.set('bid', String(bid));
+		if (!video) params.set('video', 'false');
+		return `/beatmapsets/${sid}${params.size ? `?${params}` : ''}`;
+	}
 </script>
 
 <svelte:head><title>用户一键下载 - osu! 谱面站</title></svelte:head>
@@ -653,7 +659,7 @@
 										<div class="flex flex-wrap items-center gap-2">
 											{#if item.availability === 'ready'}
 												<a
-													href="/beatmapsets/{item.sid}{resolved.video ? '' : '?video=false'}"
+													href={beatmapUrl(item.sid, item.representative_bid, resolved.video)}
 													class="inline-flex items-center gap-1 truncate font-medium text-zinc-100 transition-colors hover:text-pink-300"
 												>
 													<span class="truncate">{item.title}</span>

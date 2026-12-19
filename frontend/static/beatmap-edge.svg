@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 960" fill="none">
+	<defs>
+		<radialGradient id="glow">
+			<stop stop-color="#f472b6" stop-opacity=".26" />
+			<stop offset="1" stop-color="#f472b6" stop-opacity="0" />
+		</radialGradient>
+		<g id="hit" stroke="#f9a8d4">
+			<circle r="43" stroke-width="3" fill="#f472b6" fill-opacity=".22" />
+			<circle r="35" />
+			<circle r="5" fill="#f9a8d4" />
+		</g>
+		<path id="slider" d="M-62 424Q152 392 126 178" />
+		<path id="spark" d="M0-13Q1-1 11 0Q1 1 0 13Q-1 1-11 0Q-1-1 0-13" fill="#fbcfe8" />
+	</defs>
+	<ellipse cy="283" rx="355" ry="400" fill="url(#glow)" />
+	<ellipse cy="814" rx="290" ry="320" fill="url(#glow)" />
+	<g opacity=".62" stroke-linecap="round">
+		<use href="#slider" stroke="#f472b6" stroke-width="92" />
+		<use href="#slider" stroke="#48293f" stroke-width="86" />
+		<use href="#slider" stroke="#f9a8d4" stroke-width="5" stroke-dasharray="1 18" />
+		<use href="#hit" x="126" y="178" />
+		<circle cx="126" cy="178" r="80" stroke="#f472b6" stroke-width="2" />
+		<path d="M-10 491 187 595 23 766" stroke="#f9a8d4" stroke-width="5" stroke-dasharray="1 18" />
+		<use href="#hit" x="187" y="595" />
+		<use href="#hit" x="23" y="766" />
+		<circle cx="23" cy="766" r="112" stroke="#f472b6" stroke-width="2" />
+		<circle cx="23" cy="766" r="125" stroke="#f472b6" stroke-dasharray="1 9" />
+		<use href="#spark" x="48" y="86" />
+		<use href="#spark" x="176" y="421" />
+		<use href="#spark" x="63" y="597" />
+		<use href="#spark" x="152" y="865" />
+	</g>
+</svg>

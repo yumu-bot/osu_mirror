@@ -4,7 +4,7 @@
 	import GlobalAudioPlayer from '#lib/components/GlobalAudioPlayer.svelte';
 	import { parseSearch } from '#lib/publicSearch';
 	import { globalAudio } from '#lib/stores/globalAudio.svelte';
-	import { Disc3, Search } from '@lucide/svelte';
+	import { Search } from '@lucide/svelte';
 
 	let { children } = $props();
 	const query = $derived(page.url.searchParams.get('q'));
@@ -31,11 +31,11 @@
 	}
 </script>
 
-<div class="site min-h-screen bg-[#19181d] text-zinc-100">
+<div class="site min-h-screen bg-[#19181d] text-zinc-100" class:home={page.url.pathname === '/' || page.url.pathname === '/beatmapsets'}>
 	<header class="border-b border-white/10 bg-[#232229]">
 		<nav class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-8 gap-y-2 px-5 py-4">
 			<a href="/" class="flex items-center gap-2 text-lg font-bold"
-				><Disc3 class="text-pink-400" />osu! 谱面站</a
+				><img src="/logo.svg" alt="" width="28" height="28" />osu! 谱面站</a
 			>
 			<a
 				href="/beatmapsets"
@@ -84,6 +84,31 @@
 	.site {
 		color-scheme: dark;
 		accent-color: #f472b6;
+	}
+	.home {
+		isolation: isolate;
+	}
+	.home::before,
+	.home::after {
+		content: '';
+		position: fixed;
+		inset: 0 auto 0 0;
+		width: min(30vw, 28rem);
+		z-index: -1;
+		pointer-events: none;
+		background: url('/beatmap-edge.svg') left center / 100% auto repeat-y;
+		mask-image: linear-gradient(to right, black 12%, rgb(0 0 0 / 65%) 44%, transparent 95%);
+	}
+	.home::after {
+		left: auto;
+		right: 0;
+		transform: rotate(180deg);
+	}
+	@media (max-width: 48rem) {
+		.home::before,
+		.home::after {
+			opacity: 0.65;
+		}
 	}
 	.site :global(.primary) {
 		display: inline-flex;

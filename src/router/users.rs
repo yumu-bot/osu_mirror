@@ -390,11 +390,11 @@ pub(super) async fn resolve_user(
                 ready_count += 1;
                 let est = row.estimated_osz_bytes();
                 ready_sets_for_pack.push((set.sid, est));
-                let bid = row
-                    .rep_bid
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|v| *v > 0)
-                    .or(set.representative_bid);
+                let bid = set.representative_bid.or_else(|| {
+                    row.rep_bid
+                        .and_then(|v| u32::try_from(v).ok())
+                        .filter(|v| *v > 0)
+                });
                 (
                     Some(est),
                     bid,
