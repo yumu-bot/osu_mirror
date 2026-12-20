@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 use super::model::*;
 use super::{Db, DbError};
@@ -219,7 +219,7 @@ impl Db {
         &self,
         kinds: &[JobKind; N],
         worker: &str,
-        lease: chrono::Duration,
+        lease: time::Duration,
     ) -> Result<Option<JobLease>, DbError> {
         self.claim_job(kinds, worker, lease, 0).await
     }
@@ -229,7 +229,7 @@ impl Db {
         &self,
         kinds: &[JobKind; N],
         worker: &str,
-        lease: chrono::Duration,
+        lease: time::Duration,
     ) -> Result<Option<JobLease>, DbError> {
         self.claim_job(kinds, worker, lease, 100).await
     }
@@ -238,7 +238,7 @@ impl Db {
         &self,
         kinds: &[JobKind; N],
         worker: &str,
-        lease: chrono::Duration,
+        lease: time::Duration,
         min_priority: i16,
     ) -> Result<Option<JobLease>, DbError> {
         let mut tx = self.pool.begin().await?;
@@ -280,7 +280,7 @@ impl Db {
              RETURNING *",
         )
         .bind(worker)
-        .bind(Utc::now() + lease)
+        .bind(OffsetDateTime::now_utc() + lease)
         .bind(pending)
         .fetch_optional(&mut *tx)
         .await?;
@@ -297,7 +297,7 @@ impl Db {
 
     /// 读取租约: 无业务 worker, 由 router/归档读取持有, heartbeat 续约, finish 释放.
     /// state 直接 running 且 fencing=1, worker 的 queued 领取不会选中.
-    pub async fn begin_read_lease(&self, ttl: chrono::Duration) -> Result<JobLease, DbError> {
+    pub async fn begin_read_lease(&self, ttl: time::Duration) -> Result<JobLease, DbError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query_as::<_, JobRow>(
             "INSERT INTO jobs
@@ -307,7 +307,7 @@ impl Db {
                      'read', $1, now())
              RETURNING *",
         )
-        .bind(Utc::now() + ttl)
+        .bind(OffsetDateTime::now_utc() + ttl)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -323,14 +323,14 @@ impl Db {
     pub async fn heartbeat_job(
         &self,
         token: LeaseToken,
-        lease: chrono::Duration,
+        lease: time::Duration,
     ) -> Result<Heartbeat, DbError> {
         let row = sqlx::query_as::<_, (bool,)>(
             "UPDATE jobs SET lease_expires_at = $1
              WHERE id = $2 AND fencing = $3 AND state = 'running' AND lease_expires_at > now()
              RETURNING cancel_requested",
         )
-        .bind(Utc::now() + lease)
+        .bind(OffsetDateTime::now_utc() + lease)
         .bind(token.job_id)
         .bind(token.fencing)
         .fetch_optional(&self.pool)
@@ -347,7 +347,7 @@ impl Db {
     pub async fn requeue_job(
         &self,
         token: LeaseToken,
-        run_after: DateTime<Utc>,
+        run_after: OffsetDateTime,
         error: &str,
     ) -> Result<(), DbError> {
         let done = sqlx::query(
@@ -375,7 +375,7 @@ impl Db {
     pub async fn requeue_waiting_job(
         &self,
         token: LeaseToken,
-        run_after: DateTime<Utc>,
+        run_after: OffsetDateTime,
         error: &str,
     ) -> Result<(), DbError> {
         let done = sqlx::query(
@@ -755,7 +755,7 @@ impl Db {
     /// 所属任务已 cancelled/failed 的未发查询先取消, 领取时也排除.
     pub async fn claim_next_api_query(
         &self,
-        lease: chrono::Duration,
+        lease: time::Duration,
     ) -> Result<Option<ApiQueryRow>, DbError> {
         sqlx::query(
             "UPDATE api_queries
@@ -783,7 +783,7 @@ impl Db {
              )
              RETURNING *",
         )
-        .bind(Utc::now() + lease)
+        .bind(OffsetDateTime::now_utc() + lease)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row)
@@ -792,7 +792,7 @@ impl Db {
     /// 领取下一条可拼批的 set_lookup 查询, 且其 beatmap_ids 数量不超过 max_ids (严格 <= 50).
     pub async fn claim_batchable_api_query(
         &self,
-        lease: chrono::Duration,
+        lease: time::Duration,
         max_ids: i32,
     ) -> Result<Option<ApiQueryRow>, DbError> {
         if max_ids <= 0 {
@@ -817,7 +817,7 @@ impl Db {
              )
              RETURNING *",
         )
-        .bind(Utc::now() + lease)
+        .bind(OffsetDateTime::now_utc() + lease)
         .bind(max_ids)
         .fetch_optional(&self.pool)
         .await?;
@@ -843,7 +843,7 @@ impl Db {
         &self,
         query_id: i64,
         fencing: i64,
-        run_after: DateTime<Utc>,
+        run_after: OffsetDateTime,
         error: &str,
     ) -> Result<(), DbError> {
         let done = sqlx::query(
@@ -914,20 +914,22 @@ impl Db {
             .await?;
 
         // 冷却与额度同事务判定, 防止其它 worker 在冷却生效后发出请求
-        let cooling = sqlx::query_as::<_, (DateTime<Utc>,)>(
+        let cooling = sqlx::query_as::<_, (OffsetDateTime,)>(
             "SELECT until FROM service_cooldowns WHERE scope = 'api' AND until > now()",
         )
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((until,)) = cooling {
-            let retry_after = (until - Utc::now()).to_std().unwrap_or_default();
+            let retry_after = (until - OffsetDateTime::now_utc())
+                .try_into()
+                .unwrap_or_default();
             tx.commit().await?;
             return Ok(ApiSlot::WindowFull { retry_after });
         }
 
         if source != ApiSource::Admin {
-            let cutoff = Utc::now() - quota.window;
-            let (used, oldest) = sqlx::query_as::<_, (i64, Option<DateTime<Utc>>)>(
+            let cutoff = OffsetDateTime::now_utc() - quota.window;
+            let (used, oldest) = sqlx::query_as::<_, (i64, Option<OffsetDateTime>)>(
                 "SELECT count(*), min(reserved_at) FROM api_request_events
                  WHERE reserved_at > $1 AND state <> 'not_sent'",
             )
@@ -936,8 +938,12 @@ impl Db {
             .await?;
 
             if used >= quota.limit {
-                let free_at = oldest.map(|at| at + quota.window).unwrap_or_else(Utc::now);
-                let retry_after = (free_at - Utc::now()).to_std().unwrap_or_default();
+                let free_at = oldest
+                    .map(|at| at + quota.window)
+                    .unwrap_or_else(OffsetDateTime::now_utc);
+                let retry_after = (free_at - OffsetDateTime::now_utc())
+                    .try_into()
+                    .unwrap_or_default();
                 tx.commit().await?;
                 return Ok(ApiSlot::WindowFull { retry_after });
             }
@@ -990,7 +996,7 @@ impl Db {
 
     pub async fn api_request_events_since(
         &self,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
     ) -> Result<Vec<ApiRequestEventRow>, DbError> {
         let rows = sqlx::query_as::<_, ApiRequestEventRow>(
             "SELECT * FROM api_request_events WHERE reserved_at > $1 ORDER BY reserved_at",

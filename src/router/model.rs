@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
+use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::db::{AccountRow, BeatmapRow, BeatmapsetRow, JobRow, JobState, SetSource};
@@ -79,7 +79,8 @@ pub struct BeatmapsetInfo {
     pub artist: String,
     pub creator: String,
     pub status: String,
-    pub last_updated: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
     pub has_video: bool,
     pub beatmaps: Vec<BeatmapInfo>,
 }
@@ -163,9 +164,12 @@ pub struct JobStatus {
     pub kind: String,
     pub state: String,
     pub error_summary: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 impl JobStatus {
@@ -216,12 +220,17 @@ pub struct AccountInfo {
     pub has_session: bool,
     pub enabled: bool,
     pub daily_limit: i32,
-    pub cooldown_until: Option<DateTime<Utc>>,
-    pub last_selected_at: Option<DateTime<Utc>>,
-    pub session_updated_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub cooldown_until: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_selected_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub session_updated_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl AccountInfo {

@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde_json::Value as Json;
+use time::OffsetDateTime;
 
 use super::model::*;
 use super::{Db, DbError, assert_lease};
@@ -592,7 +592,7 @@ impl Db {
 
     pub async fn list_due_checks(
         &self,
-        cutoff: DateTime<Utc>,
+        cutoff: OffsetDateTime,
         limit: i64,
     ) -> Result<Vec<BeatmapsetRow>, DbError> {
         let rows = sqlx::query_as::<_, BeatmapsetRow>(

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 use super::model::*;
 use super::{Db, DbError, assert_lease};
@@ -93,7 +93,7 @@ impl Db {
     pub async fn register_orphan_blob(
         &self,
         digest: &BlobDigest,
-        unreferenced_since: DateTime<Utc>,
+        unreferenced_since: OffsetDateTime,
     ) -> Result<BlobRow, DbError> {
         let revived = sqlx::query_as::<_, BlobRow>(
             "UPDATE blobs
@@ -223,7 +223,7 @@ impl Db {
         &self,
         token: LeaseToken,
         kind: BlobRefKind,
-        ttl: chrono::Duration,
+        ttl: time::Duration,
         mut wanted: Vec<&str>,
     ) -> Result<u64, DbError> {
         let mut tx = self.pool.begin().await?;
@@ -274,7 +274,7 @@ impl Db {
         )
         .bind(token.job_id)
         .bind(kind)
-        .bind(Utc::now() + ttl)
+        .bind(OffsetDateTime::now_utc() + ttl)
         .bind(&wanted)
         .execute(&mut *tx)
         .await?
@@ -286,12 +286,12 @@ impl Db {
     pub async fn renew_blob_refs(
         &self,
         token: LeaseToken,
-        ttl: chrono::Duration,
+        ttl: time::Duration,
     ) -> Result<u64, DbError> {
         let mut tx = self.pool.begin().await?;
         assert_lease(&mut *tx, token).await?;
         let n = sqlx::query("UPDATE job_blob_refs SET expires_at = $1 WHERE job_id = $2")
-            .bind(Utc::now() + ttl)
+            .bind(OffsetDateTime::now_utc() + ttl)
             .bind(token.job_id)
             .execute(&mut *tx)
             .await?
@@ -319,11 +319,11 @@ impl Db {
     /// 避免长期被引用的最旧候选每轮占满 batch 使其他候选饥饿.
     pub async fn claim_gc_candidates(
         &self,
-        grace: chrono::Duration,
+        grace: time::Duration,
         limit: i64,
     ) -> Result<(Vec<BlobRow>, BlockedRefs), DbError> {
         let mut tx = self.pool.begin().await?;
-        let cutoff = Utc::now() - grace;
+        let cutoff = OffsetDateTime::now_utc() - grace;
         let blocked_rows = sqlx::query_as::<_, BlockedCandidate>(
             "SELECT
                  (EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)

@@ -34,7 +34,7 @@ pub(super) fn inspect(
     let mut total = 0u64;
     for index in 0..zip.len() {
         let entry = zip.by_index(index)?;
-        let path = super::normalize_path(entry.name())?;
+        let path = super::normalize_path(&entry.name()?)?;
         if !names.insert(path.to_lowercase()) {
             return Err(StorageError::Invalid("conflicting package paths".into()));
         }
@@ -94,7 +94,7 @@ pub(super) fn extract(
         if entry.is_dir() {
             continue;
         }
-        let path = super::normalize_path(entry.name())?;
+        let path = super::normalize_path(&entry.name()?)?;
         let destination = directory.join(files.len().to_string());
         let mut output = File::options()
             .write(true)

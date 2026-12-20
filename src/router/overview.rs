@@ -7,8 +7,8 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
+use time::{Duration as TimeDuration, OffsetDateTime};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -134,7 +134,8 @@ pub struct BeatmapsetOverview {
     pub official: i64,
     pub upload: i64,
     pub due_checks: i64,
-    pub last_updated_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_updated_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
@@ -150,15 +151,18 @@ pub struct JobKindStats {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct JobStats {
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
     pub total: i64,
     pub queued: i64,
     pub running: i64,
     pub succeeded: i64,
     pub failed: i64,
     pub cancelled: i64,
-    pub oldest_queued_at: Option<DateTime<Utc>>,
-    pub oldest_running_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub oldest_queued_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub oldest_running_at: Option<OffsetDateTime>,
     pub by_kind: Vec<JobKindStats>,
 }
 
@@ -176,7 +180,8 @@ pub struct AccountOverview {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct DownloadStats {
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
     pub window_hours: u32,
     pub events_total: i64,
     pub reserved: i64,
@@ -185,8 +190,10 @@ pub struct DownloadStats {
     pub not_sent: i64,
     pub unknown: i64,
     pub bytes_succeeded: i64,
-    pub next_available_at: Option<DateTime<Utc>>,
-    pub ip_cooldown_until: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub next_available_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub ip_cooldown_until: Option<OffsetDateTime>,
     pub accounts: AccountOverview,
 }
 
@@ -230,7 +237,8 @@ pub struct ReferenceStorageStats {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct StorageStats {
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
     pub blobs: BlobStorageStats,
     pub managed_files: ManagedStorageStats,
     pub references: ReferenceStorageStats,
@@ -262,19 +270,22 @@ pub struct ApiQueryStats {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ApiStats {
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
     pub window_seconds: u64,
     pub quota: i64,
     pub counted: i64,
     pub remaining: i64,
-    pub cooldown_until: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub cooldown_until: Option<OffsetDateTime>,
     pub events: ApiEventStats,
     pub queries: ApiQueryStats,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Dashboard {
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
     pub cache_ttl_seconds: u64,
     pub beatmapsets: BeatmapsetOverview,
     pub jobs: JobStats,
@@ -318,10 +329,13 @@ pub struct BlobInfo {
     pub size: i64,
     pub crc32: i64,
     pub status: String,
-    pub unreferenced_since: Option<DateTime<Utc>>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub unreferenced_since: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deleted_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     pub file_refs: i64,
     pub beatmap_refs: i64,
     pub job_refs: i64,
@@ -348,7 +362,8 @@ pub struct BlobReferenceItem {
     pub ref_kind: Option<String>,
     pub job_kind: Option<String>,
     pub job_state: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub blocking: Option<bool>,
 }
 
@@ -368,9 +383,12 @@ pub struct ManagedFileInfo {
     pub owner_job_id: Option<i64>,
     pub status: String,
     pub size: Option<i64>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deleted_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
 }
 
@@ -385,9 +403,12 @@ pub struct JobSummary {
     pub id: i64,
     pub kind: String,
     pub state: String,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -414,7 +435,8 @@ pub struct ManagedCleanupPreview {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CleanupPreview {
     pub dry_run: bool,
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
     pub grace_seconds: u64,
     pub staging_seconds: u64,
     pub batch_size: i64,
@@ -511,7 +533,7 @@ async fn load_job_stats(state: &AppState) -> Result<JobStats, WebError> {
     .fetch_all(pool(state))
     .await?;
     Ok(JobStats {
-        generated_at: Utc::now(),
+        generated_at: OffsetDateTime::now_utc(),
         total: totals.total,
         queued: totals.queued,
         running: totals.running,
@@ -526,7 +548,7 @@ async fn load_job_stats(state: &AppState) -> Result<JobStats, WebError> {
 
 async fn load_account_overview(
     state: &AppState,
-    cutoff: DateTime<Utc>,
+    cutoff: OffsetDateTime,
 ) -> Result<AccountOverview, WebError> {
     let row = sqlx::query_as::<_, AccountOverview>(
         r#"
@@ -589,7 +611,7 @@ async fn load_account_overview(
 
 async fn load_download_totals(
     state: &AppState,
-    cutoff: DateTime<Utc>,
+    cutoff: OffsetDateTime,
 ) -> Result<DownloadTotals, WebError> {
     let totals = sqlx::query_as::<_, DownloadTotals>(
         r#"
@@ -613,7 +635,7 @@ async fn load_download_totals(
 
 async fn load_download_stats(
     state: &AppState,
-    cutoff: DateTime<Utc>,
+    cutoff: OffsetDateTime,
 ) -> Result<DownloadStats, WebError> {
     let (totals, accounts) = tokio::try_join!(
         load_download_totals(state, cutoff),
@@ -621,13 +643,13 @@ async fn load_download_stats(
     )?;
     let db = &state.jobs.mirror.db;
     let next_available_at = db.next_download_at().await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let ip_cooldown_until = match db.service_cooldown_until("ip").await? {
         Some(until) if until > now => Some(until),
         _ => None,
     };
     Ok(DownloadStats {
-        generated_at: Utc::now(),
+        generated_at: OffsetDateTime::now_utc(),
         window_hours: DOWNLOAD_WINDOW_HOURS as u32,
         events_total: totals.events_total,
         reserved: totals.reserved,
@@ -731,7 +753,7 @@ async fn load_storage_stats(state: &AppState) -> Result<StorageStats, WebError> 
     .fetch_one(pool(state))
     .await?;
     Ok(StorageStats {
-        generated_at: Utc::now(),
+        generated_at: OffsetDateTime::now_utc(),
         blobs,
         managed_files: managed,
         references,
@@ -741,7 +763,7 @@ async fn load_storage_stats(state: &AppState) -> Result<StorageStats, WebError> 
 async fn load_api_stats(state: &AppState) -> Result<ApiStats, WebError> {
     let config = &state.jobs.config.osu_api;
     let window_seconds = config.window_seconds;
-    let cutoff = Utc::now() - ChronoDuration::seconds(window_seconds as i64);
+    let cutoff = OffsetDateTime::now_utc() - TimeDuration::seconds(window_seconds as i64);
     let events = sqlx::query_as::<_, ApiEventStats>(
         r#"
         SELECT
@@ -779,14 +801,14 @@ async fn load_api_stats(state: &AppState) -> Result<ApiStats, WebError> {
     .fetch_one(pool(state))
     .await?;
     let db = &state.jobs.mirror.db;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let cooldown_until = match db.service_cooldown_until("api").await? {
         Some(until) if until > now => Some(until),
         _ => None,
     };
     let quota = i64::from(config.quota);
     Ok(ApiStats {
-        generated_at: Utc::now(),
+        generated_at: OffsetDateTime::now_utc(),
         window_seconds,
         quota,
         counted: events.counted,
@@ -1074,8 +1096,8 @@ pub async fn get_dashboard(State(state): State<AppState>) -> Result<Json<Dashboa
 }
 
 async fn build_dashboard(state: &AppState) -> Result<Dashboard, WebError> {
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::hours(DOWNLOAD_WINDOW_HOURS);
+    let now = OffsetDateTime::now_utc();
+    let cutoff = now - TimeDuration::hours(DOWNLOAD_WINDOW_HOURS);
     let (beatmapsets, jobs, downloads, storage) = tokio::try_join!(
         load_beatmapset_overview(state),
         load_job_stats(state),
@@ -1084,7 +1106,7 @@ async fn build_dashboard(state: &AppState) -> Result<Dashboard, WebError> {
     )?;
     let accounts = downloads.accounts.clone();
     Ok(Dashboard {
-        generated_at: Utc::now(),
+        generated_at: OffsetDateTime::now_utc(),
         cache_ttl_seconds: DASHBOARD_TTL.as_secs(),
         beatmapsets,
         jobs,
@@ -1125,7 +1147,7 @@ pub async fn get_storage_stats(
 pub async fn get_download_stats(
     State(state): State<AppState>,
 ) -> Result<Json<DownloadStats>, WebError> {
-    let cutoff = Utc::now() - ChronoDuration::hours(DOWNLOAD_WINDOW_HOURS);
+    let cutoff = OffsetDateTime::now_utc() - TimeDuration::hours(DOWNLOAD_WINDOW_HOURS);
     Ok(Json(load_download_stats(&state, cutoff).await?))
 }
 
@@ -1391,7 +1413,7 @@ pub async fn preview_cleanup(
 
 async fn load_cleanup_preview(state: &AppState) -> Result<CleanupPreview, WebError> {
     let config = &state.jobs.config.cleanup;
-    let cutoff = Utc::now() - ChronoDuration::seconds(config.grace_seconds as i64);
+    let cutoff = OffsetDateTime::now_utc() - TimeDuration::seconds(config.grace_seconds as i64);
     let blobs = sqlx::query_as::<_, BlobCleanupPreview>(
         r#"
         WITH base AS (
@@ -1466,7 +1488,7 @@ async fn load_cleanup_preview(state: &AppState) -> Result<CleanupPreview, WebErr
     .await?;
     Ok(CleanupPreview {
         dry_run: true,
-        generated_at: Utc::now(),
+        generated_at: OffsetDateTime::now_utc(),
         grace_seconds: config.grace_seconds,
         staging_seconds: config.staging_seconds,
         batch_size: config.batch_size,
@@ -1485,8 +1507,8 @@ struct JobTotals {
     succeeded: i64,
     failed: i64,
     cancelled: i64,
-    oldest_queued_at: Option<DateTime<Utc>>,
-    oldest_running_at: Option<DateTime<Utc>>,
+    oldest_queued_at: Option<OffsetDateTime>,
+    oldest_running_at: Option<OffsetDateTime>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1526,6 +1548,6 @@ struct BlobJobReferenceRow {
     ref_kind: String,
     job_kind: Option<String>,
     job_state: Option<String>,
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
     blocking: bool,
 }

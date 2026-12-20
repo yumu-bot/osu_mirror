@@ -3,9 +3,9 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+use time::{Duration, OffsetDateTime};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -123,7 +123,7 @@ struct AdminEventRow {
     object_id: Option<i64>,
     result: String,
     detail: Option<String>,
-    at: DateTime<Utc>,
+    at: OffsetDateTime,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -135,17 +135,17 @@ struct JobHistoryRow {
     official_set_id: Option<i64>,
     state: String,
     priority: i16,
-    run_after: DateTime<Utc>,
+    run_after: OffsetDateTime,
     attempts: i32,
     lease_owner: Option<String>,
-    lease_expires_at: Option<DateTime<Utc>>,
+    lease_expires_at: Option<OffsetDateTime>,
     fencing: i64,
     cancel_requested: bool,
     error_summary: Option<String>,
     metadata: Option<JsonValue>,
-    created_at: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    started_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -156,9 +156,9 @@ struct ManagedFileRow {
     owner_job_id: Option<i64>,
     status: String,
     size: Option<i64>,
-    created_at: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
-    deleted_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    expires_at: Option<OffsetDateTime>,
+    deleted_at: Option<OffsetDateTime>,
     last_error: Option<String>,
 }
 
@@ -167,9 +167,9 @@ struct CleanupHistoryRow {
     id: i64,
     state: String,
     error_summary: Option<String>,
-    created_at: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    started_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
     report: Option<JsonValue>,
 }
 
@@ -188,7 +188,8 @@ pub struct AdminEventItem {
     pub object_id: Option<i64>,
     pub result: String,
     pub detail: Option<String>,
-    pub at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
 }
 
 impl From<AdminEventRow> for AdminEventItem {
@@ -223,13 +224,18 @@ pub struct JobHistoryItem {
     pub attempts: i32,
     pub cancel_requested: bool,
     pub error_summary: Option<String>,
-    pub run_after: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_after: OffsetDateTime,
     pub lease_owner: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
     pub fencing: i64,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 impl From<JobHistoryRow> for JobHistoryItem {
@@ -270,9 +276,12 @@ pub struct HistoryManagedFileItem {
     pub owner_job_id: Option<i64>,
     pub status: String,
     pub size: Option<i64>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deleted_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
 }
 
@@ -325,9 +334,12 @@ pub struct CleanupHistoryItem {
     pub job_id: i64,
     pub state: String,
     pub error_summary: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     pub report: Option<CleanupReport>,
 }
 
@@ -365,9 +377,11 @@ pub struct AdminEventQuery {
     pub result: Option<String>,
     pub set_id: Option<u32>,
     #[serde(alias = "since")]
-    pub from: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub from: Option<OffsetDateTime>,
     #[serde(alias = "until")]
-    pub to: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub to: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -381,9 +395,11 @@ pub struct JobHistoryQuery {
     #[serde(alias = "status")]
     pub state: Option<String>,
     #[serde(alias = "since")]
-    pub from: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub from: Option<OffsetDateTime>,
     #[serde(alias = "until")]
-    pub to: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub to: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -403,9 +419,11 @@ pub struct CleanupHistoryQuery {
     #[serde(alias = "status")]
     pub state: Option<String>,
     #[serde(alias = "since")]
-    pub from: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub from: Option<OffsetDateTime>,
     #[serde(alias = "until")]
-    pub to: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub to: Option<OffsetDateTime>,
 }
 
 /// 分页查询审计事件.
@@ -772,8 +790,8 @@ async fn enqueue_retry(
     };
 
     if let Some(file_id) = upload_file_id {
-        let expires_at =
-            Utc::now() + Duration::seconds(state.jobs.config.cleanup.staging_seconds as i64);
+        let expires_at = OffsetDateTime::now_utc()
+            + Duration::seconds(state.jobs.config.cleanup.staging_seconds as i64);
         let updated = sqlx::query(
             "UPDATE managed_files
              SET owner_job_id = $1, expires_at = $2
@@ -836,12 +854,15 @@ pub enum JobBatchAction {
 pub struct JobBatchRequest {
     pub action: JobBatchAction,
     pub preview: bool,
-    pub as_of: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub as_of: OffsetDateTime,
     pub state: String,
     pub kind: Option<String>,
     pub set_id: Option<u32>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub from: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub to: Option<OffsetDateTime>,
     pub cursor: Option<i64>,
 }
 
@@ -1069,7 +1090,10 @@ fn validate_choice(field: &str, value: Option<&str>, allowed: &[&str]) -> Result
     Ok(())
 }
 
-fn validate_range(from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Result<(), WebError> {
+fn validate_range(
+    from: Option<OffsetDateTime>,
+    to: Option<OffsetDateTime>,
+) -> Result<(), WebError> {
     if let (Some(from), Some(to)) = (from, to)
         && from >= to
     {

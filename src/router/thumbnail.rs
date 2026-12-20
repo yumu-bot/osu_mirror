@@ -11,9 +11,9 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::Response,
 };
-use chrono::Duration as LeaseDuration;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage, imageops::FilterType};
 use serde::Deserialize;
+use time::Duration as LeaseDuration;
 use tokio::sync::{Semaphore, watch};
 use utoipa::{IntoParams, ToSchema};
 

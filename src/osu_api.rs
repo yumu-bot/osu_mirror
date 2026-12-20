@@ -4,13 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Utc};
 use reqwest::{StatusCode, header};
 use rosu_v2::{
     Osu, OsuResult,
     model::beatmap::{Beatmap, BeatmapExtended, BeatmapsetExtended},
 };
 use serde::{Deserialize, de::DeserializeOwned};
+use time::OffsetDateTime;
 
 use crate::config::OsuApiConfig;
 
@@ -572,10 +572,10 @@ fn parse_retry_after(headers: &header::HeaderMap) -> Option<Duration> {
             seconds.clamp(MIN_RETRY_AFTER_SECS, MAX_RETRY_AFTER_SECS),
         ));
     }
-    let dt = DateTime::parse_from_rfc2822(raw).ok()?;
-    let delta = dt.with_timezone(&Utc).signed_duration_since(Utc::now());
+    let dt = OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc2822).ok()?;
+    let delta = dt - OffsetDateTime::now_utc();
     let secs = delta
-        .num_seconds()
+        .whole_seconds()
         .clamp(MIN_RETRY_AFTER_SECS as i64, MAX_RETRY_AFTER_SECS as i64) as u64;
     Some(Duration::from_secs(secs))
 }

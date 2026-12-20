@@ -11,8 +11,8 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
-use chrono::Duration as LeaseDuration;
 use futures::stream;
+use time::Duration as LeaseDuration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -303,7 +303,7 @@ fn spawn_renewal(
 ) {
     cleanup.spawn(async move {
         let period =
-            std::time::Duration::from_millis((ttl.num_milliseconds() / 3).max(1_000) as u64);
+            std::time::Duration::from_millis((ttl.whole_milliseconds() / 3).max(1_000) as u64);
         let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         loop {
             tokio::select! {

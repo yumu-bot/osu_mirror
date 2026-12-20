@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 use super::model::*;
 use super::{Db, DbError};
@@ -10,7 +10,7 @@ impl Db {
         rel_path: &str,
         category: ManagedCategory,
         owner_job_id: Option<i64>,
-        expires_at: Option<DateTime<Utc>>,
+        expires_at: Option<OffsetDateTime>,
     ) -> Result<ManagedFileRow, DbError> {
         let inserted = sqlx::query_as::<_, ManagedFileRow>(
             "INSERT INTO managed_files (rel_path, category, owner_job_id, status, expires_at)
@@ -145,7 +145,7 @@ impl Db {
         &self,
         rel_path: &str,
         size: i64,
-        expires_at: DateTime<Utc>,
+        expires_at: OffsetDateTime,
     ) -> Result<ManagedFileRow, DbError> {
         let owner_job_id = staging_owner(&self.pool, rel_path).await?;
 

@@ -2,10 +2,10 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
+use time::{Duration as TimeDuration, OffsetDateTime};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -184,9 +184,11 @@ pub struct AccountListQuery {
     pub enabled: Option<bool>,
     pub status: Option<String>,
     #[serde(alias = "from")]
-    pub created_after: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_after: Option<OffsetDateTime>,
     #[serde(alias = "to")]
-    pub created_before: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_before: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -200,13 +202,19 @@ pub struct AccountSummary {
     pub used: i64,
     pub remaining: i64,
     pub usage_ratio: f64,
-    pub cooldown_until: Option<DateTime<Utc>>,
-    pub last_selected_at: Option<DateTime<Utc>>,
-    pub last_reserved_at: Option<DateTime<Utc>>,
-    pub session_updated_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub cooldown_until: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_selected_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_reserved_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub session_updated_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -216,8 +224,10 @@ pub struct AccountQuota {
     pub used: i64,
     pub remaining: i64,
     pub usage_ratio: f64,
-    pub next_slot_at: Option<DateTime<Utc>>,
-    pub next_available_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub next_slot_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub next_available_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -230,8 +240,10 @@ pub struct AccountEventStats {
     pub not_sent: i64,
     pub unknown: i64,
     pub bytes: i64,
-    pub last_reserved_at: Option<DateTime<Utc>>,
-    pub last_finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_reserved_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_finished_at: Option<OffsetDateTime>,
     pub rate_limited_1h: i64,
 }
 
@@ -268,9 +280,11 @@ pub struct DownloadEventListQuery {
     pub state: Option<String>,
     pub probe: Option<bool>,
     #[serde(alias = "from")]
-    pub since: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub since: Option<OffsetDateTime>,
     #[serde(alias = "to")]
-    pub until: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub until: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -282,8 +296,10 @@ pub struct DownloadEventInfo {
     pub job_id: Option<i64>,
     pub state: String,
     pub probe: bool,
-    pub reserved_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub reserved_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     pub bytes: Option<i64>,
 }
 
@@ -307,9 +323,11 @@ pub struct ApiQueryListQuery {
     pub beatmap_id: Option<i64>,
     pub dedup_key: Option<String>,
     #[serde(alias = "from")]
-    pub since: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub since: Option<OffsetDateTime>,
     #[serde(alias = "to")]
-    pub until: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub until: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -322,12 +340,18 @@ pub struct ApiQueryInfo {
     pub beatmap_id: Option<i64>,
     pub state: String,
     pub priority: i16,
-    pub requested_at: DateTime<Utc>,
-    pub run_after: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub known_missing_until: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub requested_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_after: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub known_missing_until: Option<OffsetDateTime>,
     pub result_summary: Option<String>,
     pub metadata: Value,
 }
@@ -348,9 +372,11 @@ pub struct ApiRequestEventListQuery {
     #[serde(alias = "status")]
     pub state: Option<String>,
     #[serde(alias = "from")]
-    pub since: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub since: Option<OffsetDateTime>,
     #[serde(alias = "to")]
-    pub until: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub until: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -360,8 +386,10 @@ pub struct ApiRequestEventInfo {
     pub query_kind: Option<String>,
     pub source: String,
     pub state: String,
-    pub reserved_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub reserved_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -375,17 +403,21 @@ pub struct ApiRequestEventPage {
 pub struct CooldownListQuery {
     pub scope: Option<String>,
     pub active: Option<bool>,
-    pub until_after: Option<DateTime<Utc>>,
-    pub updated_since: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub until_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_since: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CooldownInfo {
     pub scope: String,
-    pub until: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub until: OffsetDateTime,
     pub backoff_level: i32,
     pub reason: Option<String>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
     pub active: bool,
     pub remaining_seconds: i64,
 }
@@ -401,19 +433,19 @@ struct AccountUsageRow {
     name: String,
     enabled: bool,
     daily_limit: i32,
-    cooldown_until: Option<DateTime<Utc>>,
-    last_selected_at: Option<DateTime<Utc>>,
-    session_updated_at: Option<DateTime<Utc>>,
+    cooldown_until: Option<OffsetDateTime>,
+    last_selected_at: Option<OffsetDateTime>,
+    session_updated_at: Option<OffsetDateTime>,
     last_error: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
     has_session: bool,
     used_24h: i64,
-    last_reserved_at: Option<DateTime<Utc>>,
+    last_reserved_at: Option<OffsetDateTime>,
 }
 
 impl AccountUsageRow {
-    fn status(&self, now: DateTime<Utc>) -> &'static str {
+    fn status(&self, now: OffsetDateTime) -> &'static str {
         if !self.enabled {
             "disabled"
         } else if !self.has_session {
@@ -427,7 +459,7 @@ impl AccountUsageRow {
         }
     }
 
-    fn into_summary(self, now: DateTime<Utc>) -> AccountSummary {
+    fn into_summary(self, now: OffsetDateTime) -> AccountSummary {
         let used = self.used_24h;
         let daily_limit = i64::from(self.daily_limit);
         let status = self.status(now).to_owned();
@@ -461,9 +493,9 @@ struct AccountStatsRow {
     not_sent: i64,
     unknown: i64,
     bytes: i64,
-    last_reserved_at: Option<DateTime<Utc>>,
-    last_finished_at: Option<DateTime<Utc>>,
-    oldest_counted_at: Option<DateTime<Utc>>,
+    last_reserved_at: Option<OffsetDateTime>,
+    last_finished_at: Option<OffsetDateTime>,
+    oldest_counted_at: Option<OffsetDateTime>,
     rate_limited_1h: i64,
 }
 
@@ -476,8 +508,8 @@ struct DownloadEventRow {
     job_id: Option<i64>,
     state: String,
     probe: bool,
-    reserved_at: DateTime<Utc>,
-    finished_at: Option<DateTime<Utc>>,
+    reserved_at: OffsetDateTime,
+    finished_at: Option<OffsetDateTime>,
     bytes: Option<i64>,
 }
 
@@ -508,12 +540,12 @@ struct ApiQueryListRow {
     beatmap_id: Option<i64>,
     state: String,
     priority: i16,
-    requested_at: DateTime<Utc>,
-    run_after: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    lease_expires_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
-    known_missing_until: Option<DateTime<Utc>>,
+    requested_at: OffsetDateTime,
+    run_after: OffsetDateTime,
+    started_at: Option<OffsetDateTime>,
+    lease_expires_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
+    known_missing_until: Option<OffsetDateTime>,
     result_summary: Option<String>,
     metadata: Value,
 }
@@ -548,8 +580,8 @@ struct ApiRequestEventRow {
     query_kind: Option<String>,
     source: String,
     state: String,
-    reserved_at: DateTime<Utc>,
-    finished_at: Option<DateTime<Utc>>,
+    reserved_at: OffsetDateTime,
+    finished_at: Option<OffsetDateTime>,
 }
 
 impl From<ApiRequestEventRow> for ApiRequestEventInfo {
@@ -569,16 +601,16 @@ impl From<ApiRequestEventRow> for ApiRequestEventInfo {
 #[derive(Debug, FromRow)]
 struct CooldownRow {
     scope: String,
-    until: DateTime<Utc>,
+    until: OffsetDateTime,
     backoff_level: i32,
     reason: Option<String>,
-    updated_at: DateTime<Utc>,
+    updated_at: OffsetDateTime,
 }
 
 impl From<CooldownRow> for CooldownInfo {
     fn from(row: CooldownRow) -> Self {
-        let now = Utc::now();
-        let remaining_seconds = row.until.signed_duration_since(now).num_seconds().max(0);
+        let now = OffsetDateTime::now_utc();
+        let remaining_seconds = (row.until - now).whole_seconds().max(0);
         Self {
             scope: row.scope,
             until: row.until,
@@ -626,8 +658,8 @@ fn normalize_limit(limit: Option<u32>) -> Result<u32, WebError> {
 }
 
 fn validate_range(
-    start: Option<DateTime<Utc>>,
-    end: Option<DateTime<Utc>>,
+    start: Option<OffsetDateTime>,
+    end: Option<OffsetDateTime>,
     message: &str,
 ) -> Result<(), WebError> {
     if let (Some(start), Some(end)) = (start, end)
@@ -722,7 +754,7 @@ pub async fn list_accounts(
         .fetch_one(&db.pool)
         .await?;
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let items = rows.into_iter().map(|row| row.into_summary(now)).collect();
     let total_pages = if total <= 0 {
         0
@@ -769,7 +801,7 @@ pub async fn get_account(
         .fetch_one(&db.pool)
         .await?;
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let account = row.into_summary(now);
     let daily_limit_i32 = account.daily_limit;
     let daily_limit = i64::from(daily_limit_i32);
@@ -778,7 +810,7 @@ pub async fn get_account(
     let next_slot_at = if used >= daily_limit {
         stats
             .oldest_counted_at
-            .map(|at| at + ChronoDuration::hours(QUOTA_WINDOW_HOURS))
+            .map(|at| at + TimeDuration::hours(QUOTA_WINDOW_HOURS))
     } else {
         None
     };

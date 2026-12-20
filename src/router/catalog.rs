@@ -2,9 +2,9 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, QueryBuilder};
+use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -200,13 +200,19 @@ pub struct BeatmapsetSummary {
     pub checksum_failed: Option<bool>,
     pub update_enabled: bool,
     pub disabled: bool,
-    pub disabled_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub disabled_at: Option<OffsetDateTime>,
     pub generation: i64,
-    pub last_updated: Option<DateTime<Utc>>,
-    pub last_checked_at: Option<DateTime<Utc>>,
-    pub next_check_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_checked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub next_check_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
     pub stats: SetStats,
 }
 
@@ -278,14 +284,20 @@ pub struct BeatmapsetDetail {
     pub checksum_failed: Option<bool>,
     pub update_enabled: bool,
     pub disabled: bool,
-    pub disabled_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub disabled_at: Option<OffsetDateTime>,
     pub disable_reason: Option<String>,
     pub upstream_state: Option<String>,
-    pub last_updated: Option<DateTime<Utc>>,
-    pub last_checked_at: Option<DateTime<Utc>>,
-    pub next_check_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_checked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub next_check_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
     pub stats: SetStats,
 }
 
@@ -304,12 +316,18 @@ pub struct BeatmapsetListQuery {
     pub disabled: Option<bool>,
     pub ready: Option<bool>,
     pub update_enabled: Option<bool>,
-    pub created_after: Option<DateTime<Utc>>,
-    pub created_before: Option<DateTime<Utc>>,
-    pub updated_after: Option<DateTime<Utc>>,
-    pub updated_before: Option<DateTime<Utc>>,
-    pub last_updated_after: Option<DateTime<Utc>>,
-    pub last_updated_before: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_before: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_before: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated_before: Option<OffsetDateTime>,
     pub sort: Option<String>,
     pub order: Option<String>,
 }
@@ -331,12 +349,18 @@ pub struct BeatmapListQuery {
     pub disabled: Option<bool>,
     pub ready: Option<bool>,
     pub update_enabled: Option<bool>,
-    pub created_after: Option<DateTime<Utc>>,
-    pub created_before: Option<DateTime<Utc>>,
-    pub updated_after: Option<DateTime<Utc>>,
-    pub updated_before: Option<DateTime<Utc>>,
-    pub last_updated_after: Option<DateTime<Utc>>,
-    pub last_updated_before: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_before: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_before: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated_before: Option<OffsetDateTime>,
     pub sort: Option<String>,
     pub order: Option<String>,
 }
@@ -358,12 +382,18 @@ pub struct FileListQuery {
     pub disabled: Option<bool>,
     pub ready: Option<bool>,
     pub update_enabled: Option<bool>,
-    pub created_after: Option<DateTime<Utc>>,
-    pub created_before: Option<DateTime<Utc>>,
-    pub updated_after: Option<DateTime<Utc>>,
-    pub updated_before: Option<DateTime<Utc>>,
-    pub last_updated_after: Option<DateTime<Utc>>,
-    pub last_updated_before: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub created_before: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub updated_before: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated_after: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated_before: Option<OffsetDateTime>,
     pub sort: Option<String>,
     pub order: Option<String>,
 }
@@ -376,12 +406,12 @@ struct SetScopeFilters {
     disabled: Option<bool>,
     ready: Option<bool>,
     update_enabled: Option<bool>,
-    created_after: Option<DateTime<Utc>>,
-    created_before: Option<DateTime<Utc>>,
-    updated_after: Option<DateTime<Utc>>,
-    updated_before: Option<DateTime<Utc>>,
-    last_updated_after: Option<DateTime<Utc>>,
-    last_updated_before: Option<DateTime<Utc>>,
+    created_after: Option<OffsetDateTime>,
+    created_before: Option<OffsetDateTime>,
+    updated_after: Option<OffsetDateTime>,
+    updated_before: Option<OffsetDateTime>,
+    last_updated_after: Option<OffsetDateTime>,
+    last_updated_before: Option<OffsetDateTime>,
 }
 
 impl SetScopeFilters {
@@ -393,12 +423,12 @@ impl SetScopeFilters {
         disabled: Option<bool>,
         ready: Option<bool>,
         update_enabled: Option<bool>,
-        created_after: Option<DateTime<Utc>>,
-        created_before: Option<DateTime<Utc>>,
-        updated_after: Option<DateTime<Utc>>,
-        updated_before: Option<DateTime<Utc>>,
-        last_updated_after: Option<DateTime<Utc>>,
-        last_updated_before: Option<DateTime<Utc>>,
+        created_after: Option<OffsetDateTime>,
+        created_before: Option<OffsetDateTime>,
+        updated_after: Option<OffsetDateTime>,
+        updated_before: Option<OffsetDateTime>,
+        last_updated_after: Option<OffsetDateTime>,
+        last_updated_before: Option<OffsetDateTime>,
     ) -> Result<Self, WebError> {
         Ok(Self {
             official_id,
@@ -836,13 +866,13 @@ struct BeatmapsetListRow {
     checksum_failed: Option<bool>,
     update_enabled: bool,
     disabled: bool,
-    disabled_at: Option<DateTime<Utc>>,
+    disabled_at: Option<OffsetDateTime>,
     generation: i64,
-    last_updated: Option<DateTime<Utc>>,
-    last_checked_at: Option<DateTime<Utc>>,
-    next_check_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    last_updated: Option<OffsetDateTime>,
+    last_checked_at: Option<OffsetDateTime>,
+    next_check_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
     beatmap_count: i64,
     active_beatmap_count: i64,
     file_count: i64,
@@ -899,14 +929,14 @@ struct BeatmapsetDetailRow {
     checksum_failed: Option<bool>,
     update_enabled: bool,
     disabled: bool,
-    disabled_at: Option<DateTime<Utc>>,
+    disabled_at: Option<OffsetDateTime>,
     disable_reason: Option<String>,
     upstream_state: Option<String>,
-    last_updated: Option<DateTime<Utc>>,
-    last_checked_at: Option<DateTime<Utc>>,
-    next_check_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    last_updated: Option<OffsetDateTime>,
+    last_checked_at: Option<OffsetDateTime>,
+    next_check_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
     beatmap_count: i64,
     active_beatmap_count: i64,
     file_count: i64,
@@ -1218,6 +1248,19 @@ async fn file_page(pool: &PgPool, query: FileListQuery) -> Result<FilePage, WebE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_accepts_rfc3339_offsets_and_missing_time_filters() {
+        let uri = "/?created_after=2026-12-20T08:00:00.123%2B08:00"
+            .parse()
+            .unwrap();
+        let query = axum::extract::Query::<BeatmapsetListQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(
+            query.created_after,
+            Some(time::macros::datetime!(2026-12-20 00:00:00.123 UTC))
+        );
+        assert_eq!(query.created_before, None);
+    }
 
     #[test]
     fn large_page_uses_requested_size_for_offset_and_page_count() {

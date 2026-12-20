@@ -1,6 +1,6 @@
 use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, Duration, Utc};
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     config::Config,
@@ -178,7 +178,7 @@ impl OfficialAccountStore for OfficialAccountBridge {
                 self.invalidate_session(account, "download_auth").await?;
             }
             if matches!(status, Some(429 | 503)) {
-                let now = Utc::now();
+                let now = OffsetDateTime::now_utc();
                 let configured =
                     now + Duration::seconds(self.config.downloader.account_cooldown_seconds as i64);
                 let retry_after = failure
@@ -255,18 +255,18 @@ pub(crate) fn download_failure_category(failure: &DownloadFailure) -> &'static s
     }
 }
 
-fn parse_retry_after(value: &str) -> Option<DateTime<Utc>> {
-    let now = Utc::now();
+fn parse_retry_after(value: &str) -> Option<OffsetDateTime> {
+    let now = OffsetDateTime::now_utc();
     value
         .parse::<i64>()
         .ok()
         .filter(|seconds| *seconds >= 0)
-        .and_then(Duration::try_seconds)
-        .and_then(|duration| now.checked_add_signed(duration))
+        .map(Duration::seconds)
+        .and_then(|duration| now.checked_add(duration))
         .or_else(|| {
-            DateTime::parse_from_rfc2822(value)
+            OffsetDateTime::parse(value, &time::format_description::well_known::Rfc2822)
                 .ok()
-                .map(|time| time.with_timezone(&Utc))
+                .map(|time| time.to_offset(time::UtcOffset::UTC))
         })
 }
 

@@ -7,7 +7,7 @@ mod worker;
 
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use tokio_util::sync::CancellationToken;
 
 use crate::{config::Config, db::*, mirror::Mirror, osu_api::OsuApi};
@@ -110,12 +110,17 @@ impl Jobs {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
             self.config.scheduler.poll_seconds,
         ));
-        let mut next_cleanup = Utc::now();
+        let mut next_cleanup = OffsetDateTime::now_utc();
         loop {
             tokio::select! { _ = stop.cancelled() => return Ok(()), _ = interval.tick() => {} }
             self.mirror.db.expire_jobs().await?;
             self.mirror.db.wake_due_workers().await?;
-            for set in self.mirror.db.list_due_checks(Utc::now(), 100).await? {
+            for set in self
+                .mirror
+                .db
+                .list_due_checks(OffsetDateTime::now_utc(), 100)
+                .await?
+            {
                 let mut spec = JobSpec::new(
                     JobKind::CheckUpdate,
                     format!("check:{}", set.official_set_id),
@@ -125,13 +130,13 @@ impl Jobs {
                     serde_json::json!({"official_set_id":set.official_set_id,"admin":false});
                 self.mirror.db.enqueue_job(&spec).await?;
             }
-            if Utc::now() >= next_cleanup {
+            if OffsetDateTime::now_utc() >= next_cleanup {
                 self.mirror
                     .db
                     .enqueue_job(&JobSpec::new(JobKind::Cleanup, "cleanup", None))
                     .await?;
-                next_cleanup =
-                    Utc::now() + Duration::seconds(self.config.cleanup.interval_seconds as i64);
+                next_cleanup = OffsetDateTime::now_utc()
+                    + Duration::seconds(self.config.cleanup.interval_seconds as i64);
             }
         }
     }

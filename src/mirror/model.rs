@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 /// 上游 set 快照, mirror 业务数据; 手动从 rosu 类型转换, 不作为 osu_api DTO.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -9,7 +9,8 @@ pub struct UpstreamSnapshot {
     pub artist: String,
     pub creator: String,
     pub status: String,
-    pub last_updated: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_updated: OffsetDateTime,
     pub video: bool,
     pub storyboard: bool,
     pub beatmaps: Vec<UpstreamBeatmap>,

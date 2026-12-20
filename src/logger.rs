@@ -8,16 +8,19 @@ pub fn init_tracing(
     use anyhow::Context;
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt;
-    use tracing_subscriber::fmt::time::ChronoLocal;
+    use tracing_subscriber::fmt::time::LocalTime;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
     let filter = EnvFilter::try_new(&config.level)
         .with_context(|| format!("解析日志级别 {} 失败", config.level))?;
 
+    let timer = LocalTime::new(time::macros::format_description!(
+        "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond digits:3]"
+    ));
     let console_layer = config.console.then(|| {
         fmt::layer()
-            .with_timer(ChronoLocal::new("%Y-%m-%d %H:%M:%S%.3f".to_string()))
+            .with_timer(timer.clone())
             .with_target(true)
             .with_thread_ids(true)
             .with_writer(std::io::stdout)
@@ -42,7 +45,7 @@ pub fn init_tracing(
         guard = Some(file_guard);
         Some(
             fmt::layer()
-                .with_timer(ChronoLocal::new("%Y-%m-%d %H:%M:%S%.3f".to_string()))
+                .with_timer(timer)
                 .with_target(true)
                 .with_thread_ids(true)
                 .with_ansi(false)

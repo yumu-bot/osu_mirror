@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 use crate::http_client::OsuCookie;
 
@@ -36,8 +36,8 @@ impl Db {
         &self,
         beatmapset_id: i64,
         job: LeaseToken,
-        window: chrono::Duration,
-        probe_lease: chrono::Duration,
+        window: time::Duration,
+        probe_lease: time::Duration,
     ) -> Result<Option<AccountSlot>, DbError> {
         let mut tx = self.pool.begin().await?;
         assert_lease(&mut *tx, job).await?;
@@ -45,11 +45,11 @@ impl Db {
             .bind(DOWNLOAD_QUOTA_LOCK)
             .execute(&mut *tx)
             .await?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let cutoff = now - window;
 
         // 冷却行加锁, 与 note_download_limit 的 upsert 串行化; 行不存在时由 advisory lock 兜底
-        let cooldown = sqlx::query_as::<_, (DateTime<Utc>, i32)>(
+        let cooldown = sqlx::query_as::<_, (OffsetDateTime, i32)>(
             "SELECT until, backoff_level FROM service_cooldowns WHERE scope = 'ip' FOR UPDATE",
         )
         .fetch_optional(&mut *tx)
@@ -150,12 +150,12 @@ impl Db {
     /// 无额度或冷却时计算最早可能恢复下载的时间.
     /// 账号恢复取额度滑出窗口与账号冷却的较晚者; 存在 ip 冷却时再与 ip 冷却取较晚者.
     /// None 表示没有 enabled 且有 session 的账号, 只能等管理员处理.
-    pub async fn next_download_at(&self) -> Result<Option<DateTime<Utc>>, DbError> {
-        let now = Utc::now();
-        let window = chrono::Duration::hours(DOWNLOAD_WINDOW_HOURS);
+    pub async fn next_download_at(&self) -> Result<Option<OffsetDateTime>, DbError> {
+        let now = OffsetDateTime::now_utc();
+        let window = time::Duration::hours(DOWNLOAD_WINDOW_HOURS);
         let cutoff = now - window;
 
-        let accounts = sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<DateTime<Utc>>)>(
+        let accounts = sqlx::query_as::<_, (Option<OffsetDateTime>, Option<OffsetDateTime>)>(
             "SELECT a.cooldown_until,
                     CASE WHEN usage.used < a.daily_limit THEN NULL
                          ELSE (SELECT e.reserved_at FROM account_download_events e
@@ -182,7 +182,7 @@ impl Db {
             if let Some(reserved_at) = overflowing_at {
                 ready = ready.max(reserved_at + window);
             }
-            next = Some(next.map_or(ready, |current: DateTime<Utc>| current.min(ready)));
+            next = Some(next.map_or(ready, |current: OffsetDateTime| current.min(ready)));
         }
         let Some(mut next) = next else {
             return Ok(None);
@@ -239,7 +239,7 @@ impl Db {
     pub async fn account_download_events_since(
         &self,
         account_id: i64,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
     ) -> Result<Vec<AccountDownloadEventRow>, DbError> {
         let rows = sqlx::query_as::<_, AccountDownloadEventRow>(
             "SELECT * FROM account_download_events
@@ -388,7 +388,7 @@ impl Db {
     pub async fn set_account_cooldown(
         &self,
         account_id: i64,
-        until: Option<DateTime<Utc>>,
+        until: Option<OffsetDateTime>,
         error: &str,
     ) -> Result<(), DbError> {
         let done = sqlx::query(
@@ -430,9 +430,9 @@ impl Db {
     pub async fn note_download_limit(
         &self,
         event_id: i64,
-        window: chrono::Duration,
+        window: time::Duration,
         base_cooldown: std::time::Duration,
-        retry_after: Option<DateTime<Utc>>,
+        retry_after: Option<OffsetDateTime>,
     ) -> Result<(), DbError> {
         const SERVICE_SCOPE: &str = "ip";
         let mut tx = self.pool.begin().await?;
@@ -457,8 +457,8 @@ impl Db {
             .execute(&mut *tx)
             .await?;
 
-        let cutoff = Utc::now() - window;
-        let (accounts, latest_cooldown) = sqlx::query_as::<_, (i64, Option<DateTime<Utc>>)>(
+        let cutoff = OffsetDateTime::now_utc() - window;
+        let (accounts, latest_cooldown) = sqlx::query_as::<_, (i64, Option<OffsetDateTime>)>(
             "SELECT count(DISTINCT e.account_id), max(a.cooldown_until)
              FROM account_rate_events e JOIN download_accounts a ON a.id = e.account_id
              WHERE e.at > $1",
@@ -477,8 +477,8 @@ impl Db {
             .saturating_add(1)
             .min(16);
             let delay = base_cooldown.saturating_mul(1u32 << level);
-            let backoff_until = Utc::now()
-                + chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::hours(24));
+            let backoff_until = OffsetDateTime::now_utc()
+                + time::Duration::try_from(delay).unwrap_or_else(|_| time::Duration::hours(24));
             let until = retry_after
                 .max(latest_cooldown)
                 .map_or(backoff_until, |time| time.max(backoff_until));
@@ -511,7 +511,7 @@ impl Db {
     pub async fn upsert_service_cooldown(
         &self,
         scope: &str,
-        until: DateTime<Utc>,
+        until: OffsetDateTime,
         backoff_level: i32,
         reason: &str,
     ) -> Result<(), DbError> {
@@ -536,8 +536,8 @@ impl Db {
     pub async fn service_cooldown_until(
         &self,
         scope: &str,
-    ) -> Result<Option<DateTime<Utc>>, DbError> {
-        let row = sqlx::query_as::<_, (DateTime<Utc>,)>(
+    ) -> Result<Option<OffsetDateTime>, DbError> {
+        let row = sqlx::query_as::<_, (OffsetDateTime,)>(
             "SELECT until FROM service_cooldowns WHERE scope = $1",
         )
         .bind(scope)

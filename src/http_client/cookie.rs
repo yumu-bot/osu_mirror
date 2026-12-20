@@ -28,7 +28,7 @@ impl SessionCookie {
     }
 
     fn is_expired(&self) -> bool {
-        self.expires_at <= chrono::Utc::now().timestamp()
+        self.expires_at <= time::OffsetDateTime::now_utc().unix_timestamp()
     }
 }
 
@@ -125,7 +125,7 @@ impl CookieStore for OsuCookie {
             {
                 continue;
             }
-            let now = chrono::Utc::now().timestamp();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let expires_at = if let Some(age) = cookie.max_age() {
                 now.saturating_add(age.whole_seconds())
             } else {
@@ -277,13 +277,13 @@ mod tests {
     fn max_age_takes_precedence_over_expires() {
         let store = OsuCookie::default();
         let url = osu_url();
-        let before = chrono::Utc::now().timestamp();
+        let before = time::OffsetDateTime::now_utc().unix_timestamp();
         set(
             &store,
             &url,
             "osu_session=alive; Path=/; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
         );
-        let after = chrono::Utc::now().timestamp();
+        let after = time::OffsetDateTime::now_utc().unix_timestamp();
         let expires_at = store.session.lock().unwrap().as_ref().unwrap().expires_at;
         assert!((before + 3600..=after + 3600).contains(&expires_at));
         assert_eq!(store.cookies(&url).unwrap(), "osu_session=alive");
@@ -311,7 +311,10 @@ mod tests {
 
     #[test]
     fn bytea_round_trip_preserves_value_expiry_and_sensitive_header() {
-        for expires_at in [i64::MAX, chrono::Utc::now().timestamp() + 3600] {
+        for expires_at in [
+            i64::MAX,
+            time::OffsetDateTime::now_utc().unix_timestamp() + 3600,
+        ] {
             let bytes = encoded(b"abc%2Fdef=", expires_at);
             let store = OsuCookie::from_bytea(&bytes).unwrap();
             let header = store.cookies(&osu_url()).unwrap();
@@ -326,7 +329,7 @@ mod tests {
 
     #[test]
     fn expired_sessions_are_discarded_on_load_read_and_save() {
-        let expired = chrono::Utc::now().timestamp() - 1;
+        let expired = time::OffsetDateTime::now_utc().unix_timestamp() - 1;
         let restored = OsuCookie::from_bytea(&encoded(b"old", expired)).unwrap();
         assert!(restored.cookies(&osu_url()).is_none());
         assert_eq!(restored.to_bytea().unwrap(), [1, 0]);

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, Utc};
 use rosu_v2::error::OsuError;
+use time::{Duration, OffsetDateTime};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -61,7 +61,7 @@ impl Jobs {
                 .db
                 .service_cooldown_until("api")
                 .await?
-                .is_some_and(|until| until > Utc::now())
+                .is_some_and(|until| until > OffsetDateTime::now_utc())
             {
                 tokio::select! {_ = stop.cancelled() => return Ok(()), _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}}
                 continue;
@@ -121,8 +121,8 @@ impl Jobs {
                         .requeue_api_query(
                             query.id,
                             query.fencing,
-                            Utc::now()
-                                + Duration::from_std(retry_after).unwrap_or(Duration::hours(1)),
+                            OffsetDateTime::now_utc()
+                                + Duration::try_from(retry_after).unwrap_or(Duration::hours(1)),
                             "waiting for API quota",
                         )
                         .await?;
@@ -155,7 +155,7 @@ impl Jobs {
                             .requeue_api_query(
                                 extra.id,
                                 extra.fencing,
-                                Utc::now(),
+                                OffsetDateTime::now_utc(),
                                 "batch size mismatch",
                             )
                             .await;
@@ -172,7 +172,7 @@ impl Jobs {
                     _ = stop.cancelled() => {
                         self.mirror.db.record_api_event(event_id, ApiEventState::Unknown).await?;
                         for (q, _) in &batch {
-                            let _ = self.mirror.db.requeue_api_query(q.id, q.fencing, Utc::now(), "service stopping").await;
+                            let _ = self.mirror.db.requeue_api_query(q.id, q.fencing, OffsetDateTime::now_utc(), "service stopping").await;
                         }
                         return Ok(());
                     }
@@ -198,52 +198,57 @@ impl Jobs {
                         }
                         for (q, ids) in &batch {
                             let finish = match query_official_set_id(q) {
-                                Some(set_id) => match grouped.get(&set_id) {
-                                    Some(set_maps) if set_maps.len() == ids.len() => {
-                                        let fallback_updated = q
+                                Some(set_id) => {
+                                    match grouped.get(&set_id) {
+                                        Some(set_maps) if set_maps.len() == ids.len() => {
+                                            let fallback_updated = q
                                             .metadata
                                             .get("last_updated")
                                             .and_then(|v| v.as_str())
-                                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                                            .map(|dt| dt.with_timezone(&Utc))
-                                            .unwrap_or_else(Utc::now);
-                                        let fallback_storyboard = q
-                                            .metadata
-                                            .get("storyboard")
-                                            .and_then(|v| v.as_bool())
-                                            .unwrap_or(false);
-                                        match upstream::snapshot_from_beatmaps(
-                                            set_id,
-                                            set_maps,
-                                            fallback_updated,
-                                            fallback_storyboard,
-                                        )
-                                        .and_then(|snap| {
-                                            serde_json::to_string(&snap).map_err(|_| {
-                                                crate::mirror::error::MirrorError::Invalid(
-                                                    "snapshot serialize failed".into(),
-                                                )
-                                            })
-                                        }) {
-                                            Ok(summary) => ApiQueryFinish::Done {
-                                                summary: Some(summary),
-                                            },
-                                            Err(_) => ApiQueryFinish::Failed {
-                                                error: "invalid batch snapshot".into(),
-                                            },
+                                            .and_then(|s| OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
+                                            .map(|dt| dt.to_offset(time::UtcOffset::UTC))
+                                            .unwrap_or_else(OffsetDateTime::now_utc);
+                                            let fallback_storyboard = q
+                                                .metadata
+                                                .get("storyboard")
+                                                .and_then(|v| v.as_bool())
+                                                .unwrap_or(false);
+                                            match upstream::snapshot_from_beatmaps(
+                                                set_id,
+                                                set_maps,
+                                                fallback_updated,
+                                                fallback_storyboard,
+                                            )
+                                            .and_then(|snap| {
+                                                serde_json::to_string(&snap).map_err(|_| {
+                                                    crate::mirror::error::MirrorError::Invalid(
+                                                        "snapshot serialize failed".into(),
+                                                    )
+                                                })
+                                            }) {
+                                                Ok(summary) => ApiQueryFinish::Done {
+                                                    summary: Some(summary),
+                                                },
+                                                Err(_) => ApiQueryFinish::Failed {
+                                                    error: "invalid batch snapshot".into(),
+                                                },
+                                            }
+                                        }
+                                        _ => {
+                                            // 难度被移除不代表整个谱面集不存在.
+                                            tracing::info!(
+                                                set_id,
+                                                query_id = q.id,
+                                                "incomplete batch result; retrying by set id"
+                                            );
+                                            self.mirror
+                                                .db
+                                                .retry_as_set_lookup(q.id, q.fencing)
+                                                .await?;
+                                            continue;
                                         }
                                     }
-                                    _ => {
-                                        // 难度被移除不代表整个谱面集不存在.
-                                        tracing::info!(
-                                            set_id,
-                                            query_id = q.id,
-                                            "incomplete batch result; retrying by set id"
-                                        );
-                                        self.mirror.db.retry_as_set_lookup(q.id, q.fencing).await?;
-                                        continue;
-                                    }
-                                },
+                                }
                                 None => ApiQueryFinish::Failed {
                                     error: "invalid set query".into(),
                                 },
@@ -277,7 +282,7 @@ impl Jobs {
                                 .db
                                 .upsert_service_cooldown(
                                     "api",
-                                    Utc::now()
+                                    OffsetDateTime::now_utc()
                                         + Duration::seconds(
                                             self.config.osu_api.retry_seconds as i64,
                                         ),
@@ -306,7 +311,7 @@ impl Jobs {
             let result = tokio::select! {
                 _ = stop.cancelled() => {
                     self.mirror.db.record_api_event(event_id,ApiEventState::Unknown).await?;
-                    self.mirror.db.requeue_api_query(query.id,query.fencing,Utc::now(),"service stopping").await?;
+                    self.mirror.db.requeue_api_query(query.id,query.fencing,OffsetDateTime::now_utc(),"service stopping").await?;
                     return Ok(());
                 }
                 result = tokio::time::timeout(std::time::Duration::from_secs(self.config.osu_api.timeout_seconds), self.execute_query(&query).instrument(tracing::debug_span!("api_query", query_id = query.id, kind = ?query.kind, fencing = query.fencing))) => result.unwrap_or(Err(JobsError::Api(OsuError::RequestTimeout))),
@@ -339,7 +344,7 @@ impl Jobs {
                             query.id,
                             query.fencing,
                             ApiQueryFinish::Missing {
-                                until: Utc::now()
+                                until: OffsetDateTime::now_utc()
                                     + Duration::seconds(
                                         self.config.osu_api.not_found_seconds as i64,
                                     ),
@@ -364,7 +369,7 @@ impl Jobs {
                             .db
                             .upsert_service_cooldown(
                                 "api",
-                                Utc::now()
+                                OffsetDateTime::now_utc()
                                     + Duration::seconds(self.config.osu_api.retry_seconds as i64),
                                 1,
                                 "upstream API unavailable",
@@ -482,7 +487,11 @@ impl Jobs {
         if let Some(updated) = set.last_updated {
             obj.insert(
                 "last_updated".into(),
-                serde_json::json!(updated.to_rfc3339()),
+                serde_json::json!(
+                    updated
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .map_err(|e| JobsError::Invalid(e.to_string()))?
+                ),
             );
         }
         if let Some(storyboard) = set.metadata.get("storyboard").and_then(|v| v.as_bool()) {
@@ -549,14 +558,14 @@ fn can_reuse_query(query: &ApiQueryRow) -> bool {
         ApiQueryState::Failed | ApiQueryState::Cancelled => false,
         ApiQueryState::Done => query
             .known_missing_until
-            .is_none_or(|until| until > Utc::now()),
+            .is_none_or(|until| until > OffsetDateTime::now_utc()),
     }
 }
 
 fn query_result(query: &ApiQueryRow) -> Result<serde_json::Value, JobsError> {
     if query
         .known_missing_until
-        .is_some_and(|until| until > Utc::now())
+        .is_some_and(|until| until > OffsetDateTime::now_utc())
     {
         return Err(JobsError::Api(OsuError::NotFound));
     }

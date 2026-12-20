@@ -10,8 +10,8 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use chrono::{Duration as LeaseDuration, Utc};
 use futures::StreamExt;
+use time::{Duration as LeaseDuration, OffsetDateTime};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
@@ -291,14 +291,14 @@ pub async fn upload_package(
     let seq = UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
     let rel_path = format!(
         "staging/upload/{set_id}-{}-{seq}.osz",
-        Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        OffsetDateTime::now_utc().unix_timestamp_nanos(),
     );
     let record = db
         .plan_managed_file(
             &rel_path,
             ManagedCategory::Staging,
             None,
-            Some(Utc::now() + retention),
+            Some(OffsetDateTime::now_utc() + retention),
         )
         .await?;
     let path = jobs.mirror.storage.path(&rel_path)?;

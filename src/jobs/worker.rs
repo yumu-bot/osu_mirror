@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration as StdDuration};
 
-use chrono::{Duration, Utc};
 use serde::Deserialize;
+use time::{Duration, OffsetDateTime};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -225,7 +225,8 @@ impl Jobs {
             .db
             .requeue_waiting_job(
                 job.token,
-                Utc::now() + Duration::seconds(self.config.downloader.retry_seconds as i64),
+                OffsetDateTime::now_utc()
+                    + Duration::seconds(self.config.downloader.retry_seconds as i64),
                 reason,
             )
             .await?;
@@ -234,7 +235,7 @@ impl Jobs {
 
     async fn requeue_deferred(&self, job: &JobLease) -> Result<(), JobsError> {
         const REASON: &str = "waiting for capacity";
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let (run_after, wait_reason) = match self.mirror.db.next_download_at().await? {
             Some(ready) => (ready.max(now), REASON),
             None => (
@@ -328,7 +329,7 @@ impl Jobs {
                 .db
                 .requeue_job(
                     job.token,
-                    Utc::now() + Duration::seconds(delay as i64),
+                    OffsetDateTime::now_utc() + Duration::seconds(delay as i64),
                     "retrying background operation",
                 )
                 .await?;
@@ -364,7 +365,8 @@ impl Jobs {
                     status: set.status,
                     last_updated: set.last_updated,
                     next_check_at: (!stop_checks).then(|| {
-                        Utc::now() + Duration::seconds(self.config.osu_api.not_found_seconds as i64)
+                        OffsetDateTime::now_utc()
+                            + Duration::seconds(self.config.osu_api.not_found_seconds as i64)
                     }),
                     upstream_state: Some("unavailable".into()),
                     metadata: None,
@@ -411,7 +413,11 @@ impl Jobs {
                 match self
                     .mirror
                     .db
-                    .requeue_waiting_job(job.token, Utc::now(), "interrupted by shutdown")
+                    .requeue_waiting_job(
+                        job.token,
+                        OffsetDateTime::now_utc(),
+                        "interrupted by shutdown",
+                    )
                     .await
                 {
                     Ok(()) => tracing::info!(
@@ -709,7 +715,11 @@ impl Jobs {
                 expected_generation: set.generation,
                 status: upstream.status.clone(),
                 last_updated: Some(upstream.last_updated),
-                next_check_at: upstream::next_check(upstream, Utc::now(), &self.config.scheduler),
+                next_check_at: upstream::next_check(
+                    upstream,
+                    OffsetDateTime::now_utc(),
+                    &self.config.scheduler,
+                ),
                 upstream_state: None,
                 metadata: Some(metadata),
             },
@@ -783,7 +793,7 @@ impl Jobs {
             .db
             .service_cooldown_until("ip")
             .await?
-            .is_some_and(|until| until > Utc::now())
+            .is_some_and(|until| until > OffsetDateTime::now_utc())
         {
             return Err(JobsError::Deferred);
         }

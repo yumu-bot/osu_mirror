@@ -4,8 +4,8 @@ pub mod upstream;
 
 use std::{collections::HashSet, sync::Arc};
 
-use chrono::{Duration, Utc};
 use serde_json::json;
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     config::SchedulerConfig,
@@ -105,7 +105,7 @@ impl Mirror {
         if let Some(query) = self.db.find_api_query(&format!("resolve:{id}")).await? {
             if query
                 .known_missing_until
-                .is_some_and(|until| until > Utc::now())
+                .is_some_and(|until| until > OffsetDateTime::now_utc())
             {
                 return Err(MirrorError::Unavailable);
             }
@@ -238,7 +238,11 @@ impl Mirror {
                     source,
                     status: snapshot.status.clone(),
                     last_updated: Some(snapshot.last_updated),
-                    next_check_at: upstream::next_check(snapshot, Utc::now(), config),
+                    next_check_at: upstream::next_check(
+                        snapshot,
+                        OffsetDateTime::now_utc(),
+                        config,
+                    ),
                     metadata,
                     files,
                     beatmaps,
@@ -279,7 +283,7 @@ impl Mirror {
                     source: SetSource::Upload,
                     status: "pending".into(),
                     last_updated: None,
-                    next_check_at: Some(Utc::now()),
+                    next_check_at: Some(OffsetDateTime::now_utc()),
                     metadata,
                     files,
                     beatmaps,

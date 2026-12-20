@@ -35,7 +35,9 @@ impl JobSignals {
     }
 
     fn enqueued(&self, spec: &JobSpec, reused: bool) {
-        if (reused && spec.priority >= 100) || (!reused && spec.run_after <= chrono::Utc::now()) {
+        if (reused && spec.priority >= 100)
+            || (!reused && spec.run_after <= time::OffsetDateTime::now_utc())
+        {
             self.wake(spec.kind, spec.priority);
         }
     }
@@ -137,7 +139,7 @@ mod tests {
         let (set, _) = db.prepare_set_stub_bounded(42, &spec, 10).await?;
         assert!(worker.signals.general.notified().now_or_never().is_some());
         let mut import = JobSpec::new(JobKind::Import, "import", Some(set.id));
-        import.run_after += chrono::Duration::hours(1);
+        import.run_after += time::Duration::hours(1);
         let queued = db.enqueue_job(&import).await?;
         db.wake_due_workers().await?;
         assert!(worker.signals.import.notified().now_or_never().is_none());
@@ -147,7 +149,7 @@ mod tests {
             .await?;
         db.wake_due_workers().await?;
         assert!(worker.signals.import.notified().now_or_never().is_some());
-        let lease = chrono::Duration::seconds(60);
+        let lease = time::Duration::seconds(60);
         assert!(
             worker
                 .claim_next_job(&[JobKind::Import], "import", lease)

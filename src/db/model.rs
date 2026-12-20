@@ -1,8 +1,8 @@
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sqlx::postgres::{PgArgumentBuffer, PgTypeInfo, PgValueRef};
 use sqlx::{Decode, Encode, Postgres, Type};
+use time::{Duration as TimeDuration, OffsetDateTime};
 
 /// osu_session 明文仅经 expose 访问; Debug/Serialize 永远脱敏.
 #[derive(Clone, PartialEq, Eq)]
@@ -241,14 +241,20 @@ pub struct BeatmapsetRow {
     pub generation: i64,
     pub ready: bool,
     pub update_enabled: bool,
-    pub disabled_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub disabled_at: Option<OffsetDateTime>,
     pub upstream_state: Option<String>,
-    pub last_updated: Option<DateTime<Utc>>,
-    pub last_checked_at: Option<DateTime<Utc>>,
-    pub next_check_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_checked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub next_check_at: Option<OffsetDateTime>,
     pub metadata: Json,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl BeatmapsetRow {
@@ -290,10 +296,13 @@ pub struct BlobRow {
     pub size: i64,
     pub crc32: i64,
     pub status: BlobStatus,
-    pub unreferenced_since: Option<DateTime<Utc>>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub unreferenced_since: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deleted_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -304,9 +313,12 @@ pub struct ManagedFileRow {
     pub owner_job_id: Option<i64>,
     pub status: ManagedStatus,
     pub size: Option<i64>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deleted_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
 }
 
@@ -318,17 +330,22 @@ pub struct JobRow {
     pub beatmapset_id: Option<i64>,
     pub state: JobState,
     pub priority: i16,
-    pub run_after: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_after: OffsetDateTime,
     pub attempts: i32,
     pub lease_owner: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
     pub fencing: i64,
     pub cancel_requested: bool,
     pub error_summary: Option<String>,
     pub metadata: Json,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -342,12 +359,18 @@ pub struct ApiQueryRow {
     pub state: ApiQueryState,
     pub fencing: i64,
     pub priority: i16,
-    pub requested_at: DateTime<Utc>,
-    pub run_after: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub known_missing_until: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub requested_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_after: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub known_missing_until: Option<OffsetDateTime>,
     pub result_summary: Option<String>,
     pub metadata: Json,
 }
@@ -358,8 +381,10 @@ pub struct ApiRequestEventRow {
     pub query_id: Option<i64>,
     pub source: ApiSource,
     pub state: ApiEventState,
-    pub reserved_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub reserved_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -367,7 +392,8 @@ pub struct JobBlobRefRow {
     pub job_id: i64,
     pub blob_hash: String,
     pub kind: BlobRefKind,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -376,15 +402,20 @@ pub struct AccountRow {
     pub name: String,
     pub osu_session: Option<SessionBytes>,
     pub session_rev: i64,
-    pub session_updated_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub session_updated_at: Option<OffsetDateTime>,
     pub enabled: bool,
     pub daily_limit: i32,
-    pub cooldown_until: Option<DateTime<Utc>>,
-    pub last_selected_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub cooldown_until: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_selected_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
     pub metadata: Json,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl AccountRow {
@@ -401,8 +432,10 @@ pub struct AccountDownloadEventRow {
     pub job_id: Option<i64>,
     pub state: DownloadState,
     pub probe: bool,
-    pub reserved_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub reserved_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     pub bytes: Option<i64>,
 }
 
@@ -442,7 +475,7 @@ pub enum ApiQueryFinish {
     },
     /// 确定不存在, 短期负缓存到 until.
     Missing {
-        until: DateTime<Utc>,
+        until: OffsetDateTime,
     },
 }
 
@@ -455,7 +488,7 @@ pub enum ApiSlot {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct QuotaWindow {
     pub limit: i64,
-    pub window: ChronoDuration,
+    pub window: TimeDuration,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -514,9 +547,11 @@ pub struct PublishSet {
     pub expected_generation: i64,
     pub source: SetSource,
     pub status: String,
-    pub last_updated: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
     /// 与索引发布同事务写入的到期检查时间.
-    pub next_check_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub next_check_at: Option<OffsetDateTime>,
     pub metadata: Json,
     pub files: Vec<PublishFile>,
     pub beatmaps: Vec<PublishBeatmap>,
@@ -537,8 +572,10 @@ pub struct CheckOutcome {
     /// 检查开始时的 generation; 不匹配说明已有更新, 结果作废.
     pub expected_generation: i64,
     pub status: String,
-    pub last_updated: Option<DateTime<Utc>>,
-    pub next_check_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub next_check_at: Option<OffsetDateTime>,
     pub upstream_state: Option<String>,
     pub metadata: Option<Json>,
 }
@@ -572,7 +609,8 @@ pub struct JobSpec {
     pub kind: JobKind,
     pub dedup_key: String,
     pub beatmapset_id: Option<i64>,
-    pub run_after: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_after: OffsetDateTime,
     pub priority: i16,
     pub metadata: Json,
 }
@@ -583,7 +621,7 @@ impl JobSpec {
             kind,
             dedup_key: dedup_key.into(),
             beatmapset_id,
-            run_after: Utc::now(),
+            run_after: OffsetDateTime::now_utc(),
             priority: 0,
             metadata: Json::Object(Default::default()),
         }

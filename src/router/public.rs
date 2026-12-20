@@ -6,8 +6,8 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
-use chrono::{Duration as LeaseDuration, Utc};
 use sha2::{Digest, Sha256};
+use time::{Duration as LeaseDuration, OffsetDateTime};
 
 use crate::{
     db::{ApiQueryState, BeatmapsetRow, DbError, JobKind, JobRow, JobState},
@@ -834,7 +834,7 @@ async fn classify_beatmap_unavailable(
     if let Some(query) = query {
         if query
             .known_missing_until
-            .is_some_and(|until| until > Utc::now())
+            .is_some_and(|until| until > OffsetDateTime::now_utc())
         {
             return WebError::not_found(MissingReason::Missing);
         }

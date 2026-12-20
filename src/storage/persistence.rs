@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use tokio::io::AsyncReadExt;
 
 use super::{
@@ -30,7 +30,7 @@ impl Storage {
                 &relative,
                 category,
                 Some(token.job_id),
-                Some(Utc::now() + retention),
+                Some(OffsetDateTime::now_utc() + retention),
             )
             .await?;
         let path = self.path(&relative)?;
@@ -342,7 +342,8 @@ impl Storage {
                         };
                         if take_over {
                             let digest = self.orphan_digest(&entry.path(), &hash).await?;
-                            db.register_orphan_blob(&digest, Utc::now()).await?;
+                            db.register_orphan_blob(&digest, OffsetDateTime::now_utc())
+                                .await?;
                         }
                         continue;
                     }
@@ -350,7 +351,7 @@ impl Storage {
                 if db.get_managed_by_path(&relative).await?.is_none()
                     && tokio::fs::try_exists(entry.path()).await?
                 {
-                    db.register_orphan(&relative, size, Utc::now() + retention)
+                    db.register_orphan(&relative, size, OffsetDateTime::now_utc() + retention)
                         .await?;
                 }
             }
@@ -439,7 +440,9 @@ impl Storage {
                 }
                 if file.status == crate::db::ManagedStatus::Deleted
                     || (file.status == crate::db::ManagedStatus::Planned
-                        && file.expires_at.is_none_or(|until| until > Utc::now()))
+                        && file
+                            .expires_at
+                            .is_none_or(|until| until > OffsetDateTime::now_utc()))
                 {
                     continue;
                 }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, Utc};
 use rosu_v2::model::beatmap::{Beatmap, BeatmapsetExtended};
+use time::{Duration, OffsetDateTime};
 
 use super::{
     error::MirrorError,
@@ -36,11 +36,7 @@ pub fn snapshot(set: &BeatmapsetExtended) -> Result<UpstreamSnapshot, MirrorErro
         artist: set.artist.clone(),
         creator: set.creator_name.to_string(),
         status: format!("{:?}", set.status).to_ascii_lowercase(),
-        last_updated: DateTime::from_timestamp(
-            set.last_updated.unix_timestamp(),
-            set.last_updated.nanosecond(),
-        )
-        .ok_or_else(|| MirrorError::Invalid("invalid upstream timestamp".into()))?,
+        last_updated: set.last_updated.to_offset(time::UtcOffset::UTC),
         video: set.video,
         storyboard: set.storyboard,
         beatmaps,
@@ -51,7 +47,7 @@ pub fn snapshot(set: &BeatmapsetExtended) -> Result<UpstreamSnapshot, MirrorErro
 pub fn snapshot_from_beatmaps(
     set_id: u32,
     maps: &[&Beatmap],
-    fallback_last_updated: DateTime<Utc>,
+    fallback_last_updated: OffsetDateTime,
     fallback_storyboard: bool,
 ) -> Result<UpstreamSnapshot, MirrorError> {
     if maps.is_empty() {
@@ -127,13 +123,10 @@ pub fn checked_metadata<'a>(
 
 pub fn next_check(
     snapshot: &UpstreamSnapshot,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     config: &SchedulerConfig,
-) -> Option<DateTime<Utc>> {
-    let age = now
-        .signed_duration_since(snapshot.last_updated)
-        .num_seconds()
-        .max(0);
+) -> Option<OffsetDateTime> {
+    let age = (now - snapshot.last_updated).whole_seconds().max(0);
     let tier = if age <= 2 * 86400 {
         0
     } else if age <= 14 * 86400 {
@@ -148,5 +141,5 @@ pub fn next_check(
         "graveyard" => config.graveyard_seconds[tier],
         _ => return None,
     };
-    now.checked_add_signed(Duration::seconds(i64::try_from(seconds).ok()?))
+    now.checked_add(Duration::seconds(i64::try_from(seconds).ok()?))
 }
