@@ -73,6 +73,8 @@
 
 	function toggleCardAudio(item: Card) {
 		globalAudio.toggle(publicAudioUrl(item.bid), {
+			bid: item.bid,
+			artist: item.artist,
 			sid: item.sid,
 			title: item.title,
 			subtitle: `${item.artist} · [${item.difficulty}]`
@@ -322,6 +324,8 @@
 {/if}
 
 <BeatmapPlayerDialog
+	bid={previewCard?.bid}
+	artist={previewCard?.artist}
 	bind:open={playerOpen}
 	title={previewCard ? `${previewCard.title} [${previewCard.difficulty}]` : '谱面预览'}
 	description={previewCard

@@ -17,6 +17,7 @@
 		/** 音频资源链接（可选） */
 		audioUrl?: string;
 		continueAudio?: GlobalAudioMeta;
+		autoplay?: boolean;
 		/** 本地音频 File 对象（可选） */
 		audioFile?: File | null;
 		/** 渲染后端，默认 'auto'（优先 WebGPU，失败自动回退 WebGL2） */
@@ -45,6 +46,7 @@
 		osuBytes = null,
 		audioUrl,
 		continueAudio,
+		autoplay = false,
 		audioFile = null,
 		backend = 'auto',
 		convert,
@@ -66,7 +68,8 @@
 
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 	let canvasKey = $state(0);
-	let jumpMsInput = $state('');
+	let jumpMsInput = $state<number>();
+	let autoplayAttempted = false;
 	let draftMods = $state<string[]>([]);
 	let daParamInput = $state('');
 	let modError = $state<string | null>(null);
@@ -169,6 +172,10 @@
 					if (seq === loadTriggerSeq) {
 						draftMods = [...player.activeMods];
 						daParamInput = '';
+						if (autoplay && !autoplayAttempted && player.status === 'ready') {
+							autoplayAttempted = true;
+							await player.play();
+						}
 					}
 				} catch (err) {
 					if (seq === loadTriggerSeq) {
@@ -210,8 +217,8 @@
 
 	function handleJumpMs(e: SubmitEvent) {
 		e.preventDefault();
-		const ms = Number(jumpMsInput.trim());
-		if (Number.isFinite(ms)) {
+		const ms = jumpMsInput;
+		if (ms != null && Number.isFinite(ms)) {
 			player.seekToAbsoluteMs(ms);
 		}
 	}

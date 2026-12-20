@@ -7,6 +7,8 @@
 	export interface BeatmapPlayerDialogProps extends BeatmapPlayerProps {
 		/** 控制弹窗开关（支持 bind:open） */
 		open?: boolean;
+		bid?: number;
+		artist?: string;
 		/** 弹窗标题 */
 		title?: string;
 		/** 弹窗副标题 / 描述 */
@@ -17,6 +19,8 @@
 
 	let {
 		open = $bindable(false),
+		bid,
+		artist,
 		title = '谱面预览',
 		description,
 		contentClass = '',
@@ -75,7 +79,8 @@
 				{osuFile}
 				{osuBytes}
 				{audioUrl}
-				continueAudio={{ title, subtitle: description }}
+				autoplay
+				continueAudio={{ bid, artist, title, subtitle: description }}
 				{audioFile}
 				{backend}
 				{convert}

@@ -237,6 +237,8 @@
 	function toggleAudio(bm: BeatmapInfo) {
 		if (!detail) return;
 		globalAudio.toggle(publicAudioUrl(bm.beatmap_id), {
+			bid: bm.beatmap_id,
+			artist: detail.artist,
 			sid: detail.id,
 			title: detail.title,
 			subtitle: `${detail.artist} · [${bm.difficulty}]`
@@ -587,6 +589,8 @@
 </div>
 
 <BeatmapPlayerDialog
+	bid={previewBeatmap?.beatmap_id}
+	artist={detail?.artist}
 	bind:open={playerOpen}
 	title={detail && previewBeatmap
 		? `${detail.title} [${previewBeatmap.difficulty}]`

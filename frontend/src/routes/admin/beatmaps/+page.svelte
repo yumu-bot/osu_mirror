@@ -262,6 +262,7 @@
 <BeatmapPreviewDialog bind:open={previewOpen} beatmap={current} />
 
 <BeatmapPlayerDialog
+	bid={playerBeatmap?.beatmap_id}
 	bind:open={playerOpen}
 	title={playerBeatmap
 		? `${playerBeatmap.set_title || '谱面预览'} [${playerBeatmap.difficulty}]`

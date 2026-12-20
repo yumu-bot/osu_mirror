@@ -465,6 +465,8 @@
 <BeatmapPreviewDialog bind:open={previewOpen} beatmap={previewBeatmap} initialFiles={files} />
 
 <BeatmapPlayerDialog
+	bid={playerBeatmap?.beatmap_id}
+	artist={detail?.artist}
 	bind:open={playerOpen}
 	title={playerBeatmap
 		? `${detail?.title || playerBeatmap.set_title || '谱面预览'} [${playerBeatmap.difficulty}]`

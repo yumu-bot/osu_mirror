@@ -73,7 +73,7 @@
 	let cacheSuccess = $state('');
 
 	let uploadDialogOpen = $state(false);
-	let uploadSetId = $state('');
+	let uploadSetId = $state<number>();
 	let uploadFiles = $state<FileList | null>(null);
 	let uploadLoading = $state(false);
 	let uploadProgress = $state(0);
@@ -81,10 +81,10 @@
 	function handleUploadFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
-		if (!file || uploadSetId.trim() !== '') return;
+		if (!file || uploadSetId != null) return;
 		const match = file.name.match(/^(\d+)/);
 		if (match) {
-			uploadSetId = match[1];
+			uploadSetId = Number(match[1]);
 		}
 	}
 
@@ -217,7 +217,7 @@
 	async function handleUploadSubmit(e: SubmitEvent) {
 		e.preventDefault();
 		if (uploadLoading) return;
-		const setId = Number(uploadSetId.trim());
+		const setId = Number(uploadSetId);
 		if (!Number.isInteger(setId) || setId <= 0) {
 			error = '请输入有效的 Beatmapset ID';
 			return;
@@ -250,7 +250,7 @@
 				error = formatApiError(body, `上传失败 (${res.status})`);
 			} else {
 				uploadDialogOpen = false;
-				uploadSetId = '';
+				uploadSetId = undefined;
 				uploadFiles = null;
 				feedback = `上传成功，导入任务 #${body.job_id ?? ''}，谱面集 #${body.set_id ?? setId}`;
 				await load();

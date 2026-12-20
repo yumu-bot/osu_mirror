@@ -1,4 +1,8 @@
+import { beatmapBackgroundUrl } from '#lib/api/client';
+
 export interface GlobalAudioMeta {
+	bid?: number;
+	artist?: string;
 	sid?: number;
 	title: string;
 	subtitle?: string;
@@ -18,6 +22,8 @@ const volumeKey = 'osu-global-audio-volume-v1';
 class GlobalAudioStore {
 	src = $state<string | null>(null);
 	sid = $state<number | null>(null);
+	bid = $state<number | null>(null);
+	artist = $state('');
 	title = $state('');
 	subtitle = $state('');
 	playing = $state(false);
@@ -36,7 +42,7 @@ class GlobalAudioStore {
 
 	snapshot() {
 		const { src, title, subtitle, playing, currentTime, duration, playbackRate, visible, error } = this;
-		return { src, sid: this.sid, title, subtitle, playing, currentTime, duration, playbackRate, visible, error };
+		return { src, sid: this.sid, bid: this.bid, artist: this.artist, title, subtitle, playing, currentTime, duration, playbackRate, visible, error };
 	}
 
 	broadcast() {
@@ -138,19 +144,34 @@ class GlobalAudioStore {
 
 	private releaseAudio() {
 		if (!this.el) return;
+		if (navigator.mediaSession) navigator.mediaSession.metadata = null;
 		this.el.pause();
 		this.el.removeAttribute('src');
 		this.el.load();
 		this.el = null;
 	}
 
+	private setMetadata(meta?: GlobalAudioMeta) {
+		if (meta) {
+			this.bid = meta.bid ?? null;
+			this.artist = meta.artist ?? '';
+			this.sid = meta.sid ?? null;
+			this.title = meta.title;
+			this.subtitle = meta.subtitle ?? '';
+		}
+		if (!navigator.mediaSession || typeof MediaMetadata === 'undefined') return;
+		navigator.mediaSession.metadata = new MediaMetadata({
+			title: this.title,
+			artist: this.artist,
+			artwork: this.bid ? [{ src: beatmapBackgroundUrl(this.bid) }] : []
+		});
+	}
+
 	adopt(audio: HTMLAudioElement, meta: GlobalAudioMeta): void {
 		this.releaseAudio();
 		this.claim();
 		this.src = audio.getAttribute('src');
-		this.sid = meta.sid ?? null;
-		this.title = meta.title;
-		this.subtitle = meta.subtitle ?? '';
+		this.setMetadata(meta);
 		this.currentTime = audio.currentTime;
 		this.duration = Number.isFinite(audio.duration) ? audio.duration : 0;
 		this.playbackRate = audio.playbackRate;
@@ -225,10 +246,8 @@ class GlobalAudioStore {
 		if (!audio) return;
 
 		this.error = '';
-		if (meta) {
-			this.sid = meta.sid ?? null;
-			this.title = meta.title;
-			this.subtitle = meta.subtitle ?? '';
+		if (meta || this.src !== url || !audio.hasAttribute('src')) {
+			this.setMetadata(meta ?? (this.src === url ? undefined : { title: '' }));
 		}
 
 		if (this.src !== url || !audio.hasAttribute('src')) {
