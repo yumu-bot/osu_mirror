@@ -1,4 +1,4 @@
-export type OsuPreviewModule = typeof import('@your-scope/osu-preview');
+export type OsuPreviewModule = typeof import('@spring/osu-preview');
 
 let initPromise: Promise<OsuPreviewModule> | null = null;
 
@@ -13,8 +13,8 @@ export function loadPreviewWasm(): Promise<OsuPreviewModule> {
 	if (!initPromise) {
 		initPromise = (async () => {
 			const [preview, asset] = await Promise.all([
-				import('@your-scope/osu-preview'),
-				import('@your-scope/osu-preview/wasm?url')
+				import('@spring/osu-preview'),
+				import('@spring/osu-preview/wasm?url')
 			]);
 			await preview.default({ module_or_path: asset.default });
 			return preview;

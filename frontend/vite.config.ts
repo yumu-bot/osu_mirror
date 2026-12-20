@@ -3,7 +3,7 @@ import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig, loadEnv, searchForWorkspaceRoot, type Plugin } from 'vite';
 
-const PREVIEW_PKG = '@your-scope/osu-preview';
+const PREVIEW_PKG = '@spring/osu-preview';
 const PREVIEW_WASM_PREFIX = `${PREVIEW_PKG}/wasm`;
 
 function resolveFromConfig(relativePath: string): string {

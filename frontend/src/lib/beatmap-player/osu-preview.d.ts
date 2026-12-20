@@ -1,4 +1,4 @@
-declare module '@your-scope/osu-preview' {
+declare module '@spring/osu-preview' {
 	export interface PreviewOptions {
 		width?: number;
 		height?: number;
@@ -62,7 +62,7 @@ declare module '@your-scope/osu-preview' {
 	): Promise<unknown>;
 }
 
-declare module '@your-scope/osu-preview/wasm?url' {
+declare module '@spring/osu-preview/wasm?url' {
 	const url: string;
 	export default url;
 }

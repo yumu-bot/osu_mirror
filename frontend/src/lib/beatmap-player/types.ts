@@ -1,4 +1,4 @@
-import type { BeatmapInfo, ModInfo, PreviewOptions } from '@your-scope/osu-preview';
+import type { BeatmapInfo, ModInfo, PreviewOptions } from '@spring/osu-preview';
 
 export type { BeatmapInfo, ModInfo, PreviewOptions };
 

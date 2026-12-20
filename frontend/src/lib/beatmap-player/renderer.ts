@@ -1,4 +1,4 @@
-import type { PreviewOptions, PreviewSession } from '@your-scope/osu-preview';
+import type { PreviewOptions, PreviewSession } from '@spring/osu-preview';
 import { loadPreviewWasm } from './wasm';
 
 export interface RendererMetrics {
