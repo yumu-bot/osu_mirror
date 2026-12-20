@@ -99,7 +99,7 @@
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.2", "", {}, "sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA=="],
 
-    "@spring/osu-preview": ["@your-scope/osu-preview@https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.2/osu-preview.tgz", {}, "sha512-R79XTWzdzZGToN/U+mTpDhbQFVkQgcmuFbQP1MKVzVFWTHPaCv8r9RU/ONNE2Wz/gk3wGHfMNiIbTumlpUymVA=="],
+    "@spring/osu-preview": ["@your-scope/osu-preview@https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.2/osu-preview.tgz", {}, "sha512-74OrdW+CBNEMJSJdAq0uFjdPknqAPqt3QttcrdTfCVq/NV85asFtoiTtcgJV4Dt0illg69WRycL0YtBYuD8xyQ=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
