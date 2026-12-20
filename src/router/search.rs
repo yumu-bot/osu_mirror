@@ -25,6 +25,7 @@ pub(super) struct Card {
     bid: i64,
     mode: i16,
     difficulty: String,
+    difficulty_count: i64,
     has_background: bool,
     has_video: bool,
 }
@@ -62,6 +63,7 @@ pub(super) async fn search(
                   coalesce(s.artist_override, s.artist) AS artist,
                   coalesce(s.creator_override, s.creator) AS creator,
                   b.beatmap_id AS bid, b.mode, b.difficulty, b.has_background,
+                  (SELECT count(*) FROM beatmaps WHERE set_id = s.id AND active) AS difficulty_count,
                   EXISTS(SELECT 1 FROM beatmaps WHERE set_id = s.id AND active AND video_path IS NOT NULL) AS has_video
            FROM beatmapsets s
            JOIN LATERAL (

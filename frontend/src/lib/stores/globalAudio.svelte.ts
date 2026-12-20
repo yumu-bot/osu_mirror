@@ -6,14 +6,14 @@ export interface GlobalAudioMeta {
 
 type AudioCommand =
 	| ['pause' | 'close']
-	| ['seek' | 'setVolume' | 'setPlaybackRate', number]
-	| ['setMuted', boolean];
+	| ['seek' | 'setPlaybackRate', number];
 type AudioMessage =
 	| { type: 'hello' }
 	| { type: 'control'; owner: string; command: AudioCommand }
 	| { type: 'state'; owner: string; state: ReturnType<GlobalAudioStore['snapshot']> };
 
 const audioKey = 'osu-global-audio-v1';
+const volumeKey = 'osu-global-audio-volume-v1';
 
 class GlobalAudioStore {
 	src = $state<string | null>(null);
@@ -35,8 +35,8 @@ class GlobalAudioStore {
 	private local = $state(false);
 
 	snapshot() {
-		const { src, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error } = this;
-		return { src, sid: this.sid, title, subtitle, playing, currentTime, duration, volume, muted, playbackRate, visible, error };
+		const { src, title, subtitle, playing, currentTime, duration, playbackRate, visible, error } = this;
+		return { src, sid: this.sid, title, subtitle, playing, currentTime, duration, playbackRate, visible, error };
 	}
 
 	broadcast() {
@@ -63,7 +63,22 @@ class GlobalAudioStore {
 	}
 
 	connect() {
+		const restoreVolume = () => {
+			try {
+				const saved = localStorage.getItem(volumeKey);
+				if (!saved) return;
+				const { volume, muted } = JSON.parse(saved);
+				if (Number.isFinite(volume) && volume >= 0 && volume <= 1 && typeof muted === 'boolean') {
+					this.applyVolume(volume, muted);
+				}
+			} catch { /* 存储不可用时保留当前音量 */ }
+		};
+		const onStorage = (event: StorageEvent) => {
+			if (event.key === volumeKey) restoreVolume();
+		};
 		const start = () => {
+			restoreVolume();
+			window.addEventListener('storage', onStorage);
 			if (!('BroadcastChannel' in window)) return;
 			this.channel = new BroadcastChannel(audioKey);
 			this.channel.onmessage = ({ data }: MessageEvent<AudioMessage>) => {
@@ -74,7 +89,6 @@ class GlobalAudioStore {
 					const [action, value] = data.command;
 					if (action === 'pause') this.pause();
 					else if (action === 'close') this.close();
-					else if (action === 'setMuted') this.setMuted(value);
 					else if (typeof value === 'number') this[action](value);
 				} else if (data.type === 'state' && data.owner >= this.owner) {
 					this.local = false;
@@ -86,6 +100,7 @@ class GlobalAudioStore {
 			this.channel.postMessage({ type: 'hello' });
 		};
 		const stop = () => {
+			window.removeEventListener('storage', onStorage);
 			this.currentTime = this.getLiveCurrentTime();
 			this.playing = false;
 			this.broadcast();
@@ -129,10 +144,26 @@ class GlobalAudioStore {
 		this.el = null;
 	}
 
-	private getAudio(): HTMLAudioElement | null {
+	adopt(audio: HTMLAudioElement, meta: GlobalAudioMeta): void {
+		this.releaseAudio();
+		this.claim();
+		this.src = audio.getAttribute('src');
+		this.sid = meta.sid ?? null;
+		this.title = meta.title;
+		this.subtitle = meta.subtitle ?? '';
+		this.currentTime = audio.currentTime;
+		this.duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+		this.playbackRate = audio.playbackRate;
+		this.error = '';
+		this.visible = true;
+		this.playing = true;
+		this.getAudio(audio);
+	}
+
+	private getAudio(incoming?: HTMLAudioElement): HTMLAudioElement | null {
 		if (typeof window === 'undefined') return null;
 		if (!this.el) {
-			const audio = new Audio();
+			const audio = incoming ?? new Audio();
 			const listen = (event: string, handler: () => void) => {
 				audio.addEventListener(event, () => {
 					if (this.el === audio) handler();
@@ -268,20 +299,30 @@ class GlobalAudioStore {
 		}
 	}
 
+	private applyVolume(volume: number, muted: boolean): void {
+		this.volume = volume;
+		this.muted = muted;
+		if (this.el) {
+			this.el.volume = volume;
+			this.el.muted = muted;
+		}
+	}
+
+	private saveVolume(volume: number, muted: boolean): void {
+		this.applyVolume(volume, muted);
+		try {
+			localStorage.setItem(volumeKey, JSON.stringify({ volume, muted }));
+		} catch { /* 浏览器可能禁用存储 */ }
+	}
+
 	setVolume(value: number): void {
-		if (this.forward(['setVolume', value])) return;
-		const clamped = Math.max(0, Math.min(1, value));
-		this.volume = clamped;
-		if (this.el) this.el.volume = clamped;
-		if (clamped > 0 && this.muted) this.setMuted(false);
+		if (!Number.isFinite(value)) return;
+		const volume = Math.max(0, Math.min(1, value));
+		this.saveVolume(volume, volume === 0 && this.muted);
 	}
 
 	setMuted(muted: boolean): void {
-		if (this.forward(['setMuted', muted])) return;
-		this.muted = muted;
-		if (this.el) {
-			this.el.muted = muted;
-		}
+		this.saveVolume(this.volume, muted);
 	}
 
 	setPlaybackRate(rate: number): void {

@@ -24,6 +24,7 @@
 		bid: number;
 		mode: number;
 		difficulty: string;
+		difficulty_count: number;
 		has_background: boolean;
 		has_video: boolean;
 	};
@@ -211,11 +212,16 @@
 						{/if}
 					</a>
 
+					<div class="pointer-events-none absolute top-3 left-3 flex gap-2 text-xs font-medium text-zinc-100">
+						<span class="rounded-md border border-white/15 bg-black/60 px-2 py-0.5 font-mono backdrop-blur-sm">SID {item.sid}</span>
+						<span class="rounded-md border border-white/15 bg-black/60 px-2 py-0.5 backdrop-blur-sm">谱面 {item.difficulty_count}</span>
+					</div>
+
 					<button
 						type="button"
 						onclick={() => toggleCardAudio(item)}
-						title={isPlaying ? '暂停试听' : '试听音频'}
-						aria-label={isPlaying ? `暂停试听 ${item.title}` : `试听 ${item.title}`}
+						title={isPlaying ? '暂停播放' : '播放音频'}
+						aria-label={isPlaying ? `暂停播放 ${item.title}` : `播放 ${item.title}`}
 						class="absolute right-3 bottom-3 z-10 inline-flex size-10 cursor-pointer items-center justify-center rounded-full border shadow-lg backdrop-blur-sm transition-colors {isPlaying
 							? 'border-pink-300 bg-pink-400 text-[#27101e] hover:bg-pink-300'
 							: 'border-white/20 bg-[#19181d]/80 text-zinc-100 hover:border-pink-400/70 hover:bg-pink-400 hover:text-[#27101e]'}"
@@ -259,7 +265,7 @@
 							<button
 								type="button"
 								onclick={() => openCardPreview(item)}
-								title="在线预览谱面"
+								title="在线预览"
 								class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#292830] px-3 py-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-pink-400/50 hover:text-pink-200"
 							>
 								<Eye class="size-3.5" />

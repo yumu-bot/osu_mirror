@@ -19,6 +19,7 @@
 	import {
 		AlertCircle,
 		ArrowLeft,
+		Copy,
 		Download,
 		Eye,
 		Image as ImageIcon,
@@ -37,6 +38,22 @@
 	const queryBidRaw = $derived(page.url.searchParams.get('bid'));
 
 	let hashValue = $state('');
+	let copyStatus = $state<{ label: string; id: number; message: string } | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout>;
+
+	async function copyId(label: string, id: number) {
+		try {
+			await navigator.clipboard.writeText(String(id));
+			copyStatus = { label, id, message: '已复制' };
+		} catch {
+			copyStatus = { label, id, message: '复制失败' };
+		}
+		clearTimeout(copyTimer);
+		copyTimer = setTimeout(() => {
+			copyStatus = null;
+		}, 1500);
+	}
+
 	let detail = $state<BeatmapsetInfo | null>(null);
 	let loading = $state(true);
 	let errorMessage = $state('');
@@ -340,7 +357,7 @@
 					class="absolute inset-0 bg-gradient-to-t from-[#1e1d24] via-[#1e1d24]/75 to-black/25"
 				></div>
 
-				<div class="relative z-10 flex flex-col gap-5 p-5 sm:p-7">
+				<div class="relative z-10 flex flex-col gap-5 px-5 pt-9 pb-5 sm:px-7 sm:pb-7">
 					<div class="min-w-0 space-y-2">
 						<div class="flex flex-wrap items-center gap-2 text-xs">
 							{#each availableModes as mode (mode)}
@@ -350,10 +367,29 @@
 									{formatMode(mode)}
 								</span>
 							{/each}
-							<span class="font-mono text-zinc-300">SID {detail.id}</span>
+							{#snippet idBadge(label: string, id: number)}
+								{@const showFeedback = copyStatus?.label === label && copyStatus.id === id}
+								<button
+									type="button"
+									aria-label={`复制 ${label} ${id}`}
+									aria-describedby={showFeedback ? `copy-${label}` : undefined}
+									onclick={() => copyId(label, id)}
+									class="relative inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 bg-black/35 px-2 py-0.5 font-mono backdrop-blur-xs transition-colors hover:border-pink-300/60 hover:bg-black/60 {label === 'SID' ? 'text-zinc-200' : 'text-pink-200'}"
+								>
+									{label} {id}
+									<Copy class="size-3" />
+									{#if showFeedback}
+										<span
+											id="copy-{label}"
+											role="tooltip"
+											class="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-md border border-white/15 bg-[#292830] px-2 py-1 font-sans whitespace-nowrap text-pink-200 shadow-lg after:absolute after:top-full after:left-1/2 after:size-2 after:-translate-1/2 after:rotate-45 after:border-r after:border-b after:border-white/15 after:bg-[#292830]"
+										>{copyStatus?.message}</span>
+									{/if}
+								</button>
+							{/snippet}
+							{@render idBadge('SID', detail.id)}
 							{#if activeBeatmap}
-								<span class="text-zinc-500">·</span>
-								<span class="font-mono text-pink-200">BID {activeBeatmap.beatmap_id}</span>
+								{@render idBadge('BID', activeBeatmap.beatmap_id)}
 							{/if}
 						</div>
 
@@ -363,7 +399,15 @@
 						<p class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-zinc-200">
 							<span>{detail.artist}</span>
 							<span class="text-zinc-500">·</span>
-							<span>谱师: {detail.creator}</span>
+							<span>
+								谱师:
+								<a
+									href={`https://osu.ppy.sh/u/${encodeURIComponent(detail.creator)}`}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="text-pink-200 underline-offset-4 hover:text-pink-100 hover:underline"
+								>{detail.creator}</a>
+							</span>
 							<span class="text-zinc-500">·</span>
 							<span class="text-zinc-300">{detail.beatmaps.length} 个难度</span>
 						</p>
@@ -389,10 +433,10 @@
 							>
 								{#if isPlayingActiveAudio}
 									<Pause size={17} />
-									<span>暂停试听</span>
+									<span>暂停播放</span>
 								{:else}
 									<Play size={17} />
-									<span>试听音频</span>
+									<span>播放音频</span>
 								{/if}
 							</button>
 
@@ -416,7 +460,7 @@
 								class="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#292830]/90 px-4 py-2.5 text-sm font-medium text-zinc-100 transition-colors hover:border-pink-400/50 hover:bg-[#32313b] disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
 							>
 								<Eye size={17} />
-								<span>在线预览谱面</span>
+								<span>在线预览</span>
 							</button>
 						{/if}
 

@@ -36,7 +36,7 @@
 		class: playerClass = ''
 	}: BeatmapPlayerDialogProps = $props();
 
-	// 打开在线谱面预览时暂停全局试听音轨，避免两个播放器同时出声
+	// 打开在线谱面预览时暂停全局播放音轨，避免两个播放器同时出声
 	$effect(() => {
 		if (open && globalAudio.playing) {
 			globalAudio.pause();
@@ -75,6 +75,7 @@
 				{osuFile}
 				{osuBytes}
 				{audioUrl}
+				continueAudio={{ title, subtitle: description }}
 				{audioFile}
 				{backend}
 				{convert}

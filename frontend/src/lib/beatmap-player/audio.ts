@@ -152,13 +152,18 @@ export class PlayerAudio {
 		if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = enabled;
 	}
 
-	destroy(): void {
+	detach(): HTMLAudioElement {
 		this.hasSource = false;
-		this.el.pause();
 		for (const [event, handler] of this.listeners) {
 			this.el.removeEventListener(event, handler);
 		}
 		this.listeners = [];
+		return this.el;
+	}
+
+	destroy(): void {
+		this.detach();
+		this.el.pause();
 		this.el.removeAttribute('src');
 		this.el.load();
 	}

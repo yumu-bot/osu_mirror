@@ -584,6 +584,13 @@ export class BeatmapPlayerController {
 		}
 	}
 
+	detachPlayingAudio(): HTMLAudioElement | null {
+		if (!this.audio?.loaded || this.audio.paused || this.audio.ended) return null;
+		const audio = this.audio.detach();
+		this.audio = null;
+		return audio;
+	}
+
 	destroy(): void {
 		this.loadSeq++;
 		this.stopLoop();

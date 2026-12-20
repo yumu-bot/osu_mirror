@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
+	import { globalAudio, type GlobalAudioMeta } from '#lib/stores/globalAudio.svelte';
 	import { Play, Pause, Volume2, VolumeX, RotateCcw, FastForward, Sparkles } from '@lucide/svelte';
 	import { BeatmapPlayerController } from './player.svelte';
 	import { filterPreviewMods, getConflictingMods, toggleModWithConflicts } from './mods';
@@ -15,6 +16,7 @@
 		osuBytes?: Uint8Array | null;
 		/** 音频资源链接（可选） */
 		audioUrl?: string;
+		continueAudio?: GlobalAudioMeta;
 		/** 本地音频 File 对象（可选） */
 		audioFile?: File | null;
 		/** 渲染后端，默认 'auto'（优先 WebGPU，失败自动回退 WebGL2） */
@@ -42,6 +44,7 @@
 		osuFile = null,
 		osuBytes = null,
 		audioUrl,
+		continueAudio,
 		audioFile = null,
 		backend = 'auto',
 		convert,
@@ -55,6 +58,11 @@
 	}: BeatmapPlayerProps = $props();
 
 	const player = new BeatmapPlayerController();
+
+	$effect(() => {
+		player.setVolume(globalAudio.volume);
+		player.setMuted(globalAudio.muted);
+	});
 
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 	let canvasKey = $state(0);
@@ -174,6 +182,10 @@
 
 	onDestroy(() => {
 		loadTriggerSeq++;
+		if (continueAudio && !managedAudioObjectUrl) {
+			const audio = player.detachPlayingAudio();
+			if (audio) globalAudio.adopt(audio, continueAudio);
+		}
 		revokeManagedAudioUrl();
 		player.destroy();
 	});
@@ -481,7 +493,7 @@
 			<div class="flex items-center gap-1.5">
 				<button
 					type="button"
-					onclick={() => player.setMuted(!player.muted)}
+					onclick={() => globalAudio.setMuted(!player.muted)}
 					title={player.muted ? '取消静音' : '静音'}
 					aria-label={player.muted ? '取消静音' : '静音'}
 					class="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#292830] text-zinc-300 transition-colors hover:border-pink-400/40 hover:text-pink-300"
@@ -499,7 +511,7 @@
 					step={0.01}
 					value={player.volume}
 					aria-label="预览音量"
-					oninput={(e) => player.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
+					oninput={(e) => globalAudio.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
 					class="h-1.5 w-24 cursor-pointer accent-pink-400"
 				/>
 				<span class="w-8 font-mono text-zinc-400">{Math.round(player.volume * 100)}%</span>

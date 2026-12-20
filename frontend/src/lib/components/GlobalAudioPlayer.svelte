@@ -17,7 +17,7 @@
 
 {#if globalAudio.visible && globalAudio.src}
 	<aside
-		aria-label="全局音频试听"
+		aria-label="全局音频播放"
 		style:background-image={cover
 			? `linear-gradient(105deg, #19181df5, #19181dbd 48%, #19181d66), url('${cover}')`
 			: undefined}
