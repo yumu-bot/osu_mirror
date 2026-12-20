@@ -575,7 +575,11 @@ async fn serve_archive(
         Arc::new(DownloadSource::Archive(archive)),
         DownloadMeta {
             filename,
-            content_type: "application/zip",
+            content_type: if filename.ends_with(".osz") {
+                "application/octet-stream"
+            } else {
+                "application/zip"
+            },
         },
         head_only,
         headers,
