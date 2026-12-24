@@ -16,6 +16,7 @@
   import * as Dialog from "#lib/components/ui/dialog";
   import { Button } from "#lib/components/ui/button";
   import { Input } from "#lib/components/ui/input";
+  import { Textarea } from "#lib/components/ui/textarea";
   import { Label } from "#lib/components/ui/label";
   import { Badge } from "#lib/components/ui/badge";
   import { Checkbox } from "#lib/components/ui/checkbox";
@@ -79,11 +80,53 @@
   let selectedIds = $state<number[]>([]);
   let batchLoading = $state(false);
 
+  type ActionItem = components["schemas"]["ActionItem"];
+
+  const MAX_U32 = 4294967295;
+  const CACHE_BATCH_CHUNK = 100;
+
   let cacheDialogOpen = $state(false);
   let cacheSetId = $state("");
   let cacheLoading = $state(false);
+  let cacheProgress = $state("");
   let cacheError = $state("");
   let cacheSuccess = $state("");
+  let cacheFailures = $state<ActionItem[]>([]);
+
+  function parseCacheSetIds(raw: string): {
+    ids: number[];
+    duplicates: number;
+    invalid: string[];
+  } {
+    const tokens = raw
+      .split(/[,，\r\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const seen = new Set<number>();
+    const ids: number[] = [];
+    const invalid: string[] = [];
+    let duplicates = 0;
+    for (const token of tokens) {
+      if (!/^\d+$/.test(token)) {
+        invalid.push(token);
+        continue;
+      }
+      const num = Number(token);
+      if (!Number.isSafeInteger(num) || num <= 0 || num > MAX_U32) {
+        invalid.push(token);
+        continue;
+      }
+      if (seen.has(num)) {
+        duplicates += 1;
+        continue;
+      }
+      seen.add(num);
+      ids.push(num);
+    }
+    return { ids, duplicates, invalid };
+  }
+
+  let cacheParsed = $derived(parseCacheSetIds(cacheSetId));
 
   let uploadDialogOpen = $state(false);
   let uploadSetId = $state<number>();
@@ -301,32 +344,93 @@
   async function handleCacheSubmit(e: SubmitEvent) {
     e.preventDefault();
     if (cacheLoading || cacheSuccess) return;
-    const id = Number(cacheSetId);
-    if (!Number.isInteger(id) || id <= 0) {
-      cacheError = "请输入有效的官方 Beatmapset ID";
+    const { ids, invalid } = parseCacheSetIds(cacheSetId);
+    if (invalid.length > 0) {
+      const preview = invalid.slice(0, 5).join(", ");
+      cacheError = `包含无效的 Beatmapset ID: ${preview}${invalid.length > 5 ? ` 等 ${invalid.length} 项` : ""}`;
       return;
     }
+    if (ids.length === 0) {
+      cacheError = "请输入至少一个有效的官方 Beatmapset ID";
+      return;
+    }
+
     cacheLoading = true;
     cacheError = "";
+    cacheProgress = "";
+    cacheFailures = [];
+
     try {
-      const {
-        data,
-        error: err,
-        response,
-      } = await api.POST("/api/admin/beatmapsets/{id}/cache", {
-        params: { path: { id } },
-      });
-      if (!response.ok) {
-        cacheError = formatApiError(err, "提交缓存任务失败");
-        return;
+      if (ids.length === 1) {
+        const id = ids[0];
+        const {
+          data,
+          error: err,
+          response,
+        } = await api.POST("/api/admin/beatmapsets/{id}/cache", {
+          params: { path: { id } },
+        });
+        if (!response.ok) {
+          cacheError = formatApiError(err, "提交缓存任务失败");
+          return;
+        }
+        cacheSuccess =
+          data?.status === "ready"
+            ? `谱面集 #${id} 已就绪，无需重复缓存`
+            : `谱面集 #${id} 的缓存任务已提交${data?.job_id ? `, 任务 #${data.job_id}` : ""}`;
+        cacheSetId = "";
+      } else {
+        let succeeded = 0;
+        let failed = 0;
+        let ready = 0;
+        let queued = 0;
+        let processed = 0;
+        const failures: ActionItem[] = [];
+
+        for (let i = 0; i < ids.length; i += CACHE_BATCH_CHUNK) {
+          const chunk = ids.slice(i, i + CACHE_BATCH_CHUNK);
+          cacheProgress = `正在提交 ${processed}/${ids.length}...`;
+          const { data, error: err, response } = await api.POST(
+            "/api/admin/beatmapsets/batch",
+            {
+              body: {
+                action: "cache",
+                set_ids: chunk,
+              },
+            },
+          );
+          if (!response.ok || !data) {
+            cacheFailures = failures;
+            cacheError = `批量提交在第 ${Math.floor(i / CACHE_BATCH_CHUNK) + 1} 批中断（已完成 ${processed}/${ids.length}，成功 ${succeeded}，失败 ${failed}）：${formatApiError(err, "提交缓存任务失败")}`;
+            if (processed > 0) await load();
+            return;
+          }
+          processed += chunk.length;
+          succeeded += data.succeeded;
+          failed += data.failed;
+          for (const item of data.results) {
+            if (item.ok) {
+              if (item.status === "ready") ready += 1;
+              else queued += 1;
+            } else {
+              failures.push(item);
+            }
+          }
+        }
+
+        cacheFailures = failures;
+        const details: string[] = [];
+        if (queued > 0) details.push(`入队 ${queued}`);
+        if (ready > 0) details.push(`已就绪 ${ready}`);
+        cacheSuccess = `批量提交完成：共 ${ids.length} 个，成功 ${succeeded}${details.length ? `（${details.join("，")}）` : ""}，失败 ${failed}`;
+        cacheSetId = "";
       }
-      cacheSuccess = `谱面集 #${id} 的缓存任务已提交${data?.job_id ? `, 任务 #${data.job_id}` : ""}`;
-      cacheSetId = "";
     } catch {
       cacheError = "未能确认提交结果, 请检查网络连接和任务列表";
       return;
     } finally {
       cacheLoading = false;
+      cacheProgress = "";
     }
     await load();
   }
@@ -518,6 +622,8 @@
           if (!cacheLoading) {
             cacheError = "";
             cacheSuccess = "";
+            cacheProgress = "";
+            cacheFailures = [];
           }
           cacheDialogOpen = true;
         }}
@@ -898,24 +1004,52 @@
       <Dialog.Title>主动缓存谱面集</Dialog.Title>
       <Dialog.Description
         >{cacheSuccess ||
-          "输入官方 osu! Beatmapset ID 以提交下载缓存任务"}</Dialog.Description
+          "输入单个或多个官方 osu! Beatmapset ID（使用 ',' 分隔）以提交下载缓存任务"}</Dialog.Description
       >
     </Dialog.Header>
     {#if cacheSuccess}
+      {#if cacheFailures.length > 0}
+        <div
+          class="max-h-48 space-y-1 overflow-y-auto rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-xs"
+        >
+          <div class="font-medium text-destructive">
+            失败明细 ({cacheFailures.length})
+          </div>
+          {#each cacheFailures as item (item.set_id)}
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono">#{item.set_id}</span>
+              <span class="truncate text-destructive"
+                >{item.error || item.status}</span
+              >
+            </div>
+          {/each}
+        </div>
+      {/if}
       <Dialog.Footer>
         <Button onclick={() => (cacheDialogOpen = false)}>完成</Button>
       </Dialog.Footer>
     {:else}
       <form onsubmit={handleCacheSubmit} class="space-y-4">
         <div class="space-y-2">
-          <Label for="cache-set-id">Beatmapset ID</Label>
-          <Input
+          <Label for="cache-set-id">Beatmapset ID（多个用 , 分隔）</Label>
+          <Textarea
             id="cache-set-id"
-            type="number"
-            placeholder="例如 123456"
+            rows={4}
+            placeholder="例如 123456, 234567, 345678"
             bind:value={cacheSetId}
             disabled={cacheLoading}
           />
+          {#if cacheSetId.trim()}
+            <p class="text-xs text-muted-foreground">
+              已识别 {cacheParsed.ids.length} 个有效 ID{#if cacheParsed.duplicates > 0}（自动去重 {cacheParsed.duplicates} 个）{/if}{#if cacheParsed.invalid.length > 0}
+                · <span class="text-destructive"
+                  >{cacheParsed.invalid.length} 项格式无效</span
+                >{/if}
+            </p>
+          {/if}
+          {#if cacheProgress}
+            <p class="text-xs text-muted-foreground">{cacheProgress}</p>
+          {/if}
           {#if cacheError}
             <p role="alert" class="text-sm text-destructive">{cacheError}</p>
           {/if}
@@ -927,7 +1061,11 @@
             onclick={() => (cacheDialogOpen = false)}>取消</Button
           >
           <Button type="submit" disabled={cacheLoading}
-            >{cacheLoading ? "提交中..." : "提交"}</Button
+            >{cacheLoading
+              ? cacheProgress || "提交中..."
+              : cacheParsed.ids.length > 1
+                ? `批量提交 (${cacheParsed.ids.length})`
+                : "提交"}</Button
           >
         </Dialog.Footer>
       </form>

@@ -52,7 +52,7 @@ WITH filtered AS NOT MATERIALIZED (
             FROM filtered WHERE set_id=p.set_id) AS matches
     FROM page p CROSS JOIN LATERAL (
         SELECT * FROM filtered WHERE set_id=p.set_id
-        ORDER BY relevance, (bid=$6) DESC, has_background DESC, bid LIMIT 1
+        ORDER BY relevance, (bid=$6) DESC, has_background DESC, mode, stars NULLS LAST, bid LIMIT 1
     ) first_map
 )
 SELECT (SELECT count(*) FROM ranked),
