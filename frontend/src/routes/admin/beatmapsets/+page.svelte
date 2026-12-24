@@ -1029,12 +1029,13 @@
         <Button onclick={() => (cacheDialogOpen = false)}>完成</Button>
       </Dialog.Footer>
     {:else}
-      <form onsubmit={handleCacheSubmit} class="space-y-4">
-        <div class="space-y-2">
+      <form onsubmit={handleCacheSubmit} class="min-w-0 space-y-4">
+        <div class="min-w-0 space-y-2">
           <Label for="cache-set-id">Beatmapset ID（多个用 , 分隔）</Label>
           <Textarea
             id="cache-set-id"
             rows={4}
+            class="max-h-48 resize-y overflow-y-auto break-all font-mono text-xs"
             placeholder="例如 123456, 234567, 345678"
             bind:value={cacheSetId}
             disabled={cacheLoading}
