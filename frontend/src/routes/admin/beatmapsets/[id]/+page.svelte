@@ -187,8 +187,8 @@
 
   async function triggerDelete(hard: boolean) {
     const msg = hard
-      ? "确认永久删除该谱面集？此操作不可逆。"
-      : "确认禁用该谱面集？";
+      ? "确认彻底移除该谱面集记录？此操作不可逆，移除后将从「已禁用」消失且允许后续重新缓存。"
+      : "确认删除该谱面集？将禁用不再缓存，并立即永久删除实际文件与索引，保留禁用记录以便在「已禁用」中独立查询。";
     if (!confirm(msg)) return;
     actionLoading = true;
     const { error: err } = await api.DELETE("/api/admin/beatmapsets/{id}", {
@@ -202,7 +202,7 @@
     if (hard) {
       await goto("/admin/beatmapsets");
     } else {
-      feedback = "谱面集已禁用";
+      feedback = "已永久删除文件与索引并禁用（可在「已禁用」中查询）";
       await load();
     }
   }
@@ -342,23 +342,38 @@
               variant="destructive"
               disabled={actionLoading}
               onclick={() => triggerDelete(false)}
+              class="gap-1.5"
             >
-              禁用
+              <Trash2 class="size-3.5" />
+              删除 (禁用并清文件)
             </Button>
           {/if}
           <Button
             size="sm"
-            variant="destructive"
+            variant="outline"
             disabled={actionLoading}
             onclick={() => triggerDelete(true)}
-            class="gap-1.5"
+            class="gap-1.5 text-destructive hover:text-destructive"
           >
             <Trash2 class="size-3.5" />
-            永久删除
+            彻底移除记录
           </Button>
         </div>
       </Card.Header>
-      <Card.Content>
+      <Card.Content class="space-y-3">
+        {#if detail.disabled}
+          <div
+            class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            该谱面集已禁用（不再缓存，实际文件与索引已清除）
+            {#if detail.disabled_at}
+              · 禁用时间: {formatDateTime(detail.disabled_at)}
+            {/if}
+            {#if detail.disable_reason}
+              · 原因: {detail.disable_reason}
+            {/if}
+          </div>
+        {/if}
         <div class="grid grid-cols-2 gap-3 text-xs lg:grid-cols-4">
           <div class="rounded-md border p-2.5">
             <div class="text-muted-foreground">官方 Set ID</div>

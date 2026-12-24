@@ -17,6 +17,7 @@ pub struct BeatmapsetListRow {
     pub update_enabled: bool,
     pub disabled: bool,
     pub disabled_at: Option<OffsetDateTime>,
+    pub disable_reason: Option<String>,
     pub generation: i64,
     pub last_updated: Option<OffsetDateTime>,
     pub last_checked_at: Option<OffsetDateTime>,

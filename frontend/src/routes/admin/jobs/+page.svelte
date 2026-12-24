@@ -10,7 +10,14 @@
   import { Button } from "#lib/components/ui/button";
   import { Input } from "#lib/components/ui/input";
   import { Badge } from "#lib/components/ui/badge";
-  import { RefreshCw, RotateCcw, XCircle, Eye, Trash2 } from "@lucide/svelte";
+  import {
+    RefreshCw,
+    RotateCcw,
+    XCircle,
+    Eye,
+    Trash2,
+    Eraser,
+  } from "@lucide/svelte";
 
   type JobHistoryItem = components["schemas"]["JobHistoryItem"];
   type JobHistoryDetail = components["schemas"]["JobHistoryDetail"];
@@ -104,13 +111,23 @@
     }
   }
 
+  const STATE_LABELS: Record<string, string> = {
+    queued: "排队中",
+    running: "运行中",
+    succeeded: "成功",
+    failed: "失败",
+    cancelled: "已取消",
+  };
+
   async function previewBatch(action: JobBatchRequest["action"]) {
-    if (dirty || filters.state !== "failed" || batchBusy) return;
+    if (dirty || batchBusy) return;
+    if (action !== "delete" && filters.state !== "failed") return;
+    if (action === "delete" && filters.state === "running") return;
     batchBusy = true;
     feedback = error = "";
     const body: JobBatchRequest = {
       ...filters,
-      state: "failed",
+      state: action === "delete" ? (filters.state ?? null) : "failed",
       action,
       preview: true,
       as_of: new Date().toISOString(),
@@ -122,7 +139,8 @@
       if (!data) throw err;
       matched = data.matched;
       if (!matched) {
-        feedback = "没有匹配的失败任务";
+        feedback =
+          action === "delete" ? "没有匹配的可删除任务" : "没有匹配的失败任务";
         return;
       }
       batch = body;
@@ -140,6 +158,8 @@
     confirmOpen = false;
     batchBusy = true;
     let processed = 0,
+      relatedJobs = 0,
+      sets = 0,
       skipped = 0,
       failed = 0,
       files = 0;
@@ -151,21 +171,31 @@
         });
         if (!data) throw err;
         processed += data.processed;
+        relatedJobs += data.related_jobs ?? 0;
+        sets += data.sets ?? 0;
         skipped += data.skipped;
         failed += data.failed;
         files += data.files;
         body.cursor = data.next_cursor;
-        const result =
-          body.action === "retry"
-            ? `已提交重试 ${processed}`
-            : `已清理 ${processed} 个任务, 删除 ${files} 个文件`;
+        let result: string;
+        if (body.action === "retry") {
+          result = `已提交重试 ${processed}`;
+        } else if (body.action === "cleanup") {
+          result = `已清理 ${processed} 个任务, 删除 ${files} 个文件`;
+        } else {
+          const extras: string[] = [];
+          if (relatedJobs > 0) extras.push(`连带相关任务 ${relatedJobs}`);
+          if (sets > 0) extras.push(`删除索引 ${sets}`);
+          if (files > 0) extras.push(`删除文件 ${files}`);
+          result = `已删除 ${processed} 个任务${extras.length ? ` (${extras.join(", ")})` : ""}`;
+        }
         feedback = `${result}, 跳过 ${skipped}, 失败 ${failed}`;
         if (body.cursor)
           feedback += ` (处理中 ${processed + skipped + failed}/${matched})`;
       } while (body.cursor);
       await load();
     } catch (err) {
-      feedback = `已确认处理 ${processed}, 跳过 ${skipped}, 失败 ${failed}, 删除文件 ${files}`;
+      feedback = `已确认处理 ${processed}, 连带相关任务 ${relatedJobs}, 删除索引 ${sets}, 删除文件 ${files}, 跳过 ${skipped}, 失败 ${failed}`;
       error = `批量操作中断, 请核对最后一批结果. ${formatApiError(err)}`;
     } finally {
       batchBusy = false;
@@ -209,6 +239,31 @@
       return;
     }
     feedback = `已提交重试任务 #${data?.job_id ?? ""}`;
+    await load();
+  }
+
+  async function deleteJob(job: JobHistoryItem) {
+    const isFailedImport =
+      job.state === "failed" &&
+      (job.kind === "import" || job.kind === "prepare_set");
+    const msg = isFailedImport
+      ? `确认删除任务 #${job.id}？若关联谱面集未就绪，将连带删除相关失败任务、未就绪索引与暂存文件；已就绪谱面集仅删除任务记录。`
+      : `确认删除任务记录 #${job.id}？（不会删除谱面集索引与文件）`;
+    if (!confirm(msg)) return;
+    error = "";
+    const { data, error: err } = await api.DELETE("/api/admin/jobs/{id}", {
+      params: { path: { id: job.id } },
+    });
+    if (err || !data) {
+      error = formatApiError(err, "删除任务失败");
+      return;
+    }
+    const extras: string[] = [];
+    if (data.deleted_jobs > 1)
+      extras.push(`连带相关任务 ${data.deleted_jobs - 1}`);
+    if (data.purged_set) extras.push("删除未就绪索引 1");
+    if (data.deleted_files > 0) extras.push(`删除文件 ${data.deleted_files}`);
+    feedback = `已删除任务 #${job.id}${extras.length ? ` (${extras.join(", ")})` : ""}`;
     await load();
   }
 
@@ -272,7 +327,17 @@
           disabled={loading || dirty}
           onclick={() => previewBatch("cleanup")}
         >
-          <Trash2 class="size-4" />批量清理暂存文件
+          <Eraser class="size-4" />批量清理暂存文件
+        </Button>
+      {/if}
+      {#if stateFilter !== "running"}
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={loading || dirty}
+          onclick={() => previewBatch("delete")}
+        >
+          <Trash2 class="size-4" />批量删除
         </Button>
       {/if}
       <Button
@@ -365,6 +430,17 @@
                   重试
                 </Button>
               {/if}
+              {#if job.state !== "running"}
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onclick={() => deleteJob(job)}
+                  class="h-7 gap-1 px-2 text-xs"
+                >
+                  <Trash2 class="size-3.5" />
+                  删除
+                </Button>
+              {/if}
             </div>
           </Card.Content>
         </Card.Root>
@@ -452,6 +528,16 @@
                         <RotateCcw class="size-3.5" />
                       </Button>
                     {/if}
+                    {#if job.state !== "running"}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onclick={() => deleteJob(job)}
+                        title="删除"
+                      >
+                        <Trash2 class="size-3.5 text-destructive" />
+                      </Button>
+                    {/if}
                   </div>
                 </Table.Cell>
               </Table.Row>
@@ -480,22 +566,34 @@
   <Dialog.Content>
     {#if batch}
       {@const cleanup = batch.action === "cleanup"}
+      {@const del = batch.action === "delete"}
       <Dialog.Header>
         <Dialog.Title
-          >{cleanup ? "清理失败任务的暂存文件" : "重试失败任务"}</Dialog.Title
+          >{del
+            ? "批量删除任务"
+            : cleanup
+              ? "清理失败任务的暂存文件"
+              : "重试失败任务"}</Dialog.Title
         >
         <Dialog.Description>
-          {batch.kind ?? "全部类型"}, {batch.set_id
+          {batch.state
+            ? `状态: ${STATE_LABELS[batch.state] ?? batch.state}`
+            : "全部非运行中状态"}, {batch.kind ?? "全部类型"}, {batch.set_id
             ? `Set ID ${batch.set_id}`
             : "全部谱面集"}. 创建时间: {batch.from
             ? formatDateTime(batch.from)
             : "不限"} 至 {batch.to
             ? `${formatDateTime(batch.to)} (不含)`
-            : "不限"}. 截至 {formatDateTime(batch.as_of)}, 跨页匹配 {matched} 条失败任务,
-          保留原任务记录.
+            : "不限"}. 截至 {formatDateTime(batch.as_of)}, 跨页匹配 {matched} 条{del
+            ? "可删除"
+            : "失败"}任务{del ? "." : ", 保留原任务记录."}
         </Dialog.Description>
       </Dialog.Header>
-      {#if cleanup}
+      {#if del}
+        <p class="text-sm text-destructive">
+          将永久删除匹配的任务记录。已就绪谱面集以及成功/取消/排队任务仅删除任务记录，不删除文件与索引；仅未就绪的失败导入任务会连带删除相关失败任务、未就绪索引与暂存文件。
+        </p>
+      {:else if cleanup}
         <p class="text-sm text-destructive">
           将永久删除暂存文件, 包括原始上传包. 删除后无法直接重试对应的导入任务.
         </p>
@@ -509,10 +607,10 @@
           >取消</Button
         >
         <Button
-          variant={cleanup ? "destructive" : "default"}
+          variant={cleanup || del ? "destructive" : "default"}
           onclick={runBatch}
         >
-          {cleanup ? "确认删除暂存文件" : "确认重试"}
+          {del ? "确认批量删除" : cleanup ? "确认删除暂存文件" : "确认重试"}
         </Button>
       </Dialog.Footer>
     {/if}

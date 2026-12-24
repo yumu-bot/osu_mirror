@@ -13,6 +13,12 @@ use crate::db::{
     ManagedFileRow, ManagedStatus,
 };
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ImmediateDeleteOutcome {
+    pub deleted: u64,
+    pub failed: u64,
+}
+
 impl Storage {
     pub async fn plan_file(
         &self,
@@ -47,6 +53,106 @@ impl Storage {
         self.remove_file(&file.rel_path).await?;
         db.mark_managed_deleted(file.id).await?;
         Ok(())
+    }
+
+    /// 立即删除事务内已认领为 deleting 的无引用 blob 与暂存文件, 并尽力清理空任务暂存目录.
+    pub async fn delete_claimed(
+        &self,
+        db: &Db,
+        blobs: &[String],
+        staging_files: &[ManagedFileRow],
+        staging_job_ids: &[i64],
+    ) -> ImmediateDeleteOutcome {
+        let mut outcome = ImmediateDeleteOutcome::default();
+        for hash in blobs {
+            let relative = match Self::blob_relative(hash) {
+                Ok(relative) => relative,
+                Err(error) => {
+                    outcome.failed += 1;
+                    tracing::warn!(
+                        hash,
+                        failure = error.error_code(),
+                        "invalid blob hash during immediate deletion"
+                    );
+                    continue;
+                }
+            };
+            let guard = match db.lock_blob_deletion(hash).await {
+                Ok(Some(guard)) => guard,
+                Ok(None) => continue,
+                Err(error) => {
+                    outcome.failed += 1;
+                    tracing::warn!(hash, %error, "blob deletion lock failed");
+                    continue;
+                }
+            };
+            match self.remove_file(&relative).await {
+                Ok(_) => match guard.confirm_deleted().await {
+                    Ok(()) => outcome.deleted += 1,
+                    Err(error) => {
+                        outcome.failed += 1;
+                        tracing::warn!(hash, %error, "blob deletion confirm failed");
+                    }
+                },
+                Err(error) => {
+                    outcome.failed += 1;
+                    tracing::warn!(
+                        hash,
+                        failure = error.error_code(),
+                        "immediate blob deletion failed"
+                    );
+                    if let Err(cancel_err) = guard.cancel("filesystem deletion failed").await {
+                        tracing::warn!(hash, error = %cancel_err, "blob deletion cancel failed");
+                    }
+                }
+            }
+        }
+        for file in staging_files {
+            match self.remove_managed(db, file).await {
+                Ok(()) => outcome.deleted += 1,
+                Err(error) => {
+                    outcome.failed += 1;
+                    tracing::warn!(
+                        file_id = file.id,
+                        failure = error.error_code(),
+                        "immediate staging deletion failed"
+                    );
+                }
+            }
+        }
+        for &job_id in staging_job_ids {
+            self.cleanup_empty_job_dir(job_id).await;
+        }
+        outcome
+    }
+
+    async fn cleanup_empty_job_dir(&self, job_id: i64) {
+        let job_dir = self.root().join("staging").join(job_id.to_string());
+        let Ok(Some(meta)) = self.ensure_safe(&job_dir).await else {
+            return;
+        };
+        if !meta.is_dir() {
+            return;
+        }
+        if let Ok(mut entries) = tokio::fs::read_dir(&job_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let attempt = entry.path();
+                if self
+                    .ensure_safe(&attempt)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| m.is_dir())
+                {
+                    let extract = attempt.join("extract");
+                    if self.ensure_safe(&extract).await.is_ok() {
+                        let _ = tokio::fs::remove_dir(extract).await;
+                    }
+                    let _ = tokio::fs::remove_dir(attempt).await;
+                }
+            }
+        }
+        let _ = tokio::fs::remove_dir(job_dir).await;
     }
 
     pub async fn cleanup_attempt(&self, db: &Db, token: LeaseToken) {

@@ -399,18 +399,34 @@ impl Db {
         Ok(generation)
     }
 
-    /// 手动禁用: 墓碑 + 失效布局 + 摘除引用 + 取消任务. 幂等.
+    /// 手动禁用: 墓碑 + 失效布局 + 摘除引用 + 取消任务 + 认领待立即删除文件. 幂等.
     /// 锁序: jobs -> blobs -> beatmaps/文件行 -> beatmapsets.
     pub async fn disable_set(&self, set_id: i64, reason: &str) -> Result<i64, DbError> {
+        Ok(self.disable_set_with_plan(set_id, reason).await?.generation)
+    }
+
+    pub async fn disable_set_with_plan(
+        &self,
+        set_id: i64,
+        reason: &str,
+    ) -> Result<RemoveSetPlan, DbError> {
         self.remove_set(set_id, Some(reason)).await
     }
 
     pub async fn purge_set(&self, set_id: i64) -> Result<(), DbError> {
-        self.remove_set(set_id, None).await?;
+        self.purge_set_with_plan(set_id).await?;
         Ok(())
     }
 
-    async fn remove_set(&self, set_id: i64, disable_reason: Option<&str>) -> Result<i64, DbError> {
+    pub async fn purge_set_with_plan(&self, set_id: i64) -> Result<RemoveSetPlan, DbError> {
+        self.remove_set(set_id, None).await
+    }
+
+    async fn remove_set(
+        &self,
+        set_id: i64,
+        disable_reason: Option<&str>,
+    ) -> Result<RemoveSetPlan, DbError> {
         let mut tx = self.pool.begin().await?;
         let (is_disabled, current_generation) = sqlx::query_as::<_, (bool, i64)>(
             "SELECT disabled_at IS NOT NULL, generation FROM beatmapsets WHERE id = $1",
@@ -419,12 +435,8 @@ impl Db {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(DbError::SetNotFound(set_id))?;
-        if disable_reason.is_some() {
-            if is_disabled {
-                tx.commit().await?;
-                return Ok(current_generation);
-            }
 
+        let (staging_files, staging_job_ids) = if disable_reason.is_some() {
             sqlx::query(
                 "UPDATE jobs
                  SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE state END,
@@ -442,6 +454,33 @@ impl Db {
             .bind(set_id)
             .execute(&mut *tx)
             .await?;
+            let finished_jobs = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM jobs
+                 WHERE beatmapset_id = $1 AND state IN ('failed', 'cancelled', 'succeeded')
+                 ORDER BY id FOR UPDATE",
+            )
+            .bind(set_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let claimed = if finished_jobs.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query_as::<_, ManagedFileRow>(
+                    "UPDATE managed_files f
+                     SET status = 'deleting', expires_at = now() + interval '5 minutes'
+                     WHERE f.owner_job_id = ANY($1) AND f.rel_path LIKE 'staging/%'
+                       AND f.status IN ('planned', 'present', 'error')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM managed_files other
+                           WHERE other.rel_path = f.rel_path AND other.id <> f.id
+                             AND other.status IN ('planned', 'present', 'deleting'))
+                     RETURNING f.*",
+                )
+                .bind(&finished_jobs)
+                .fetch_all(&mut *tx)
+                .await?
+            };
+            (claimed, finished_jobs)
         } else {
             let jobs = sqlx::query_scalar::<_, i64>(
                 "SELECT id FROM jobs WHERE beatmapset_id = $1 ORDER BY id FOR UPDATE",
@@ -450,7 +489,7 @@ impl Db {
             .fetch_all(&mut *tx)
             .await?;
             let queries = sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM api_queries WHERE set_id = $1 OR job_id = ANY($2) FOR UPDATE",
+                "SELECT id FROM api_queries WHERE set_id = $1 OR job_id = ANY($2) ORDER BY id FOR UPDATE",
             )
             .bind(set_id)
             .bind(&jobs)
@@ -469,7 +508,24 @@ impl Db {
                     .execute(&mut *tx)
                     .await?;
             }
-            if !jobs.is_empty() {
+            let claimed = if jobs.is_empty() {
+                Vec::new()
+            } else {
+                let claimed = sqlx::query_as::<_, ManagedFileRow>(
+                    "UPDATE managed_files f
+                     SET status = 'deleting', owner_job_id = NULL,
+                         expires_at = now() + interval '5 minutes'
+                     WHERE f.owner_job_id = ANY($1) AND f.rel_path LIKE 'staging/%'
+                       AND f.status IN ('planned', 'present', 'error')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM managed_files other
+                           WHERE other.rel_path = f.rel_path AND other.id <> f.id
+                             AND other.status IN ('planned', 'present', 'deleting'))
+                     RETURNING f.*",
+                )
+                .bind(&jobs)
+                .fetch_all(&mut *tx)
+                .await?;
                 sqlx::query(
                     "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
                      WHERE owner_job_id = ANY($1)",
@@ -485,11 +541,15 @@ impl Db {
                     .bind(&jobs)
                     .execute(&mut *tx)
                     .await?;
-            }
-        }
+                claimed
+            };
+            (claimed, jobs)
+        };
 
         let old_hashes = sqlx::query_scalar::<_, String>(
-            "SELECT blob_hash FROM beatmapset_files WHERE set_id = $1",
+            "SELECT blob_hash FROM beatmapset_files WHERE set_id = $1
+             UNION
+             SELECT osu_blob_hash FROM beatmaps WHERE set_id = $1 AND osu_blob_hash IS NOT NULL",
         )
         .bind(set_id)
         .fetch_all(&mut *tx)
@@ -509,19 +569,23 @@ impl Db {
             .bind(set_id)
             .execute(&mut *tx)
             .await?;
-        if !old_hashes.is_empty() {
-            sqlx::query(
-                "UPDATE blobs SET unreferenced_since = now()
-                 WHERE status = 'present' AND unreferenced_since IS NULL AND hash = ANY($1)
+        let blobs = if old_hashes.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_scalar::<_, String>(
+                "UPDATE blobs
+                 SET status = 'deleting', unreferenced_since = COALESCE(unreferenced_since, now())
+                 WHERE status IN ('present', 'pending', 'error') AND hash = ANY($1)
                    AND NOT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = blobs.hash)
                    AND NOT EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = blobs.hash AND active)
                    AND NOT EXISTS (SELECT 1 FROM job_blob_refs
-                                   WHERE blob_hash = blobs.hash AND expires_at > now())",
+                                   WHERE blob_hash = blobs.hash AND expires_at > now())
+                 RETURNING hash",
             )
             .bind(&old_hashes)
-            .execute(&mut *tx)
-            .await?;
-        }
+            .fetch_all(&mut *tx)
+            .await?
+        };
 
         let Some(reason) = disable_reason else {
             sqlx::query("DELETE FROM beatmapsets WHERE id = $1")
@@ -529,28 +593,50 @@ impl Db {
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            return Ok(current_generation);
+            return Ok(RemoveSetPlan {
+                generation: current_generation,
+                blobs,
+                staging_files,
+                staging_job_ids,
+            });
         };
 
-        let updated = sqlx::query_as::<_, (i64,)>(
-            "UPDATE beatmapsets
-             SET disabled_at = now(), ready = false, generation = generation + 1,
-                 metadata = jsonb_set(metadata, '{disable_reason}', to_jsonb($2::text)),
-                 updated_at = now()
-             WHERE id = $1 AND disabled_at IS NULL
-             RETURNING generation",
-        )
-        .bind(set_id)
-        .bind(reason)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let generation = match updated {
-            Some((generation,)) => generation,
-            None => current_generation,
+        let generation = if is_disabled {
+            sqlx::query(
+                "UPDATE beatmapsets
+                 SET ready = false, updated_at = now()
+                 WHERE id = $1 AND ready",
+            )
+            .bind(set_id)
+            .execute(&mut *tx)
+            .await?;
+            current_generation
+        } else {
+            let updated = sqlx::query_as::<_, (i64,)>(
+                "UPDATE beatmapsets
+                 SET disabled_at = now(), ready = false, generation = generation + 1,
+                     metadata = jsonb_set(metadata, '{disable_reason}', to_jsonb($2::text)),
+                     updated_at = now()
+                 WHERE id = $1 AND disabled_at IS NULL
+                 RETURNING generation",
+            )
+            .bind(set_id)
+            .bind(reason)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match updated {
+                Some((generation,)) => generation,
+                None => current_generation,
+            }
         };
 
         tx.commit().await?;
-        Ok(generation)
+        Ok(RemoveSetPlan {
+            generation,
+            blobs,
+            staging_files,
+            staging_job_ids,
+        })
     }
 
     /// 手动恢复; 内容已回收时保持未就绪, 由后续准备任务重建.

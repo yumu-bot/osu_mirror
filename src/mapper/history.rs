@@ -135,11 +135,25 @@ pub struct CleanupHistoryFilter<'a> {
 pub struct JobBatchFilter<'a> {
     pub cursor: Option<i64>,
     pub kind: Option<&'a str>,
-    pub state: &'a str,
+    pub state: Option<&'a str>,
     pub set_id: Option<i64>,
     pub from: Option<OffsetDateTime>,
     pub to: Option<OffsetDateTime>,
     pub as_of: OffsetDateTime,
+    pub exclude_running: bool,
+}
+
+pub struct DeletedJobPlan {
+    pub deleted_job_ids: Vec<i64>,
+    pub purged_set_id: Option<i64>,
+    pub blobs: Vec<String>,
+    pub staging_files: Vec<DbManagedFileRow>,
+}
+
+pub enum DeleteJobTxOutcome {
+    Deleted(DeletedJobPlan),
+    NotFound,
+    Running,
 }
 
 pub struct RetryJobTxParams<'a> {
@@ -374,10 +388,21 @@ pub async fn retry_job_tx(
 }
 
 pub async fn count_batch_jobs(pool: &PgPool, filter: &JobBatchFilter<'_>) -> sqlx::Result<i64> {
-    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    static FINISHED_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!("SELECT COUNT(*) {JOBS_FILTER} AND j.finished_at <= $7")
     });
-    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(SQL.as_str()))
+    static DELETABLE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT COUNT(*) {JOBS_FILTER} \
+             AND j.state <> 'running' AND COALESCE(j.finished_at, j.created_at) <= $7"
+        )
+    });
+    let sql = if filter.exclude_running {
+        DELETABLE_SQL.as_str()
+    } else {
+        FINISHED_SQL.as_str()
+    };
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .bind(filter.cursor)
         .bind(filter.kind)
         .bind(filter.state)
@@ -394,10 +419,22 @@ pub async fn list_batch_job_ids(
     filter: &JobBatchFilter<'_>,
     limit: i64,
 ) -> sqlx::Result<Vec<i64>> {
-    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    static FINISHED_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!("SELECT j.id {JOBS_FILTER} AND j.finished_at <= $7 ORDER BY j.id DESC LIMIT $8")
     });
-    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(SQL.as_str()))
+    static DELETABLE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT j.id {JOBS_FILTER} \
+             AND j.state <> 'running' AND COALESCE(j.finished_at, j.created_at) <= $7 \
+             ORDER BY j.id DESC LIMIT $8"
+        )
+    });
+    let sql = if filter.exclude_running {
+        DELETABLE_SQL.as_str()
+    } else {
+        FINISHED_SQL.as_str()
+    };
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .bind(filter.cursor)
         .bind(filter.kind)
         .bind(filter.state)
@@ -408,6 +445,246 @@ pub async fn list_batch_job_ids(
         .bind(limit)
         .fetch_all(pool)
         .await
+}
+
+/// 删除非运行中的任务记录.
+/// 仅当目标任务为失败的导入/缓存任务 (import / prepare_set) 且关联谱面集未就绪、未禁用、
+/// 且该谱面集下无任何排队/运行/成功任务时, 才连带删除同谱面集的失败/取消任务、索引与暂存/无引用文件;
+/// 其它情况 (包括已就绪谱面集与成功/取消/排队任务) 仅删除任务记录本身, 保护谱面集索引与文件.
+pub async fn delete_job_tx(pool: &PgPool, job_id: i64) -> sqlx::Result<DeleteJobTxOutcome> {
+    let mut tx = pool.begin().await?;
+    let peek = sqlx::query_as::<_, (Option<i64>,)>("SELECT beatmapset_id FROM jobs WHERE id = $1")
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((beatmapset_id,)) = peek else {
+        tx.rollback().await?;
+        return Ok(DeleteJobTxOutcome::NotFound);
+    };
+
+    if let Some(set_id) = beatmapset_id {
+        let locked_jobs = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT id, kind::text, state::text FROM jobs
+             WHERE beatmapset_id = $1 ORDER BY id FOR UPDATE",
+        )
+        .bind(set_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let Some((_, target_kind, target_state)) =
+            locked_jobs.iter().find(|(id, _, _)| *id == job_id)
+        else {
+            tx.rollback().await?;
+            return Ok(DeleteJobTxOutcome::NotFound);
+        };
+        if target_state == "running" {
+            tx.rollback().await?;
+            return Ok(DeleteJobTxOutcome::Running);
+        }
+
+        let is_failed_import =
+            target_state == "failed" && matches!(target_kind.as_str(), "import" | "prepare_set");
+        if is_failed_import {
+            let set_flags = sqlx::query_as::<_, (bool, bool)>(
+                "SELECT ready, disabled_at IS NOT NULL FROM beatmapsets WHERE id = $1 FOR UPDATE",
+            )
+            .bind(set_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some((ready, is_disabled)) = set_flags
+                && !ready
+                && !is_disabled
+            {
+                // 锁定 beatmapsets 后重查全部任务, 防止并发入队新任务导致误删或外键冲突.
+                let all_set_jobs = sqlx::query_as::<_, (i64, String)>(
+                    "SELECT id, state::text FROM jobs
+                     WHERE beatmapset_id = $1 ORDER BY id FOR UPDATE",
+                )
+                .bind(set_id)
+                .fetch_all(&mut *tx)
+                .await?;
+                let only_failed_or_cancelled = all_set_jobs
+                    .iter()
+                    .all(|(_, state)| matches!(state.as_str(), "failed" | "cancelled"));
+                if only_failed_or_cancelled {
+                    let deleted_job_ids: Vec<i64> =
+                        all_set_jobs.into_iter().map(|(id, _)| id).collect();
+                    let queries = sqlx::query_scalar::<_, i64>(
+                        "SELECT id FROM api_queries
+                         WHERE set_id = $1 OR job_id = ANY($2)
+                         ORDER BY id FOR UPDATE",
+                    )
+                    .bind(set_id)
+                    .bind(&deleted_job_ids)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    if !queries.is_empty() {
+                        sqlx::query(
+                            "UPDATE api_request_events SET query_id = NULL WHERE query_id = ANY($1)",
+                        )
+                        .bind(&queries)
+                        .execute(&mut *tx)
+                        .await?;
+                        sqlx::query("DELETE FROM api_queries WHERE id = ANY($1)")
+                            .bind(&queries)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    let staging_files = sqlx::query_as::<_, DbManagedFileRow>(
+                        "UPDATE managed_files f
+                         SET status = 'deleting', owner_job_id = NULL,
+                             expires_at = now() + interval '5 minutes'
+                         WHERE f.owner_job_id = ANY($1) AND f.rel_path LIKE 'staging/%'
+                           AND f.status IN ('planned', 'present', 'error')
+                           AND NOT EXISTS (
+                               SELECT 1 FROM managed_files other
+                               WHERE other.rel_path = f.rel_path AND other.id <> f.id
+                                 AND other.status IN ('planned', 'present', 'deleting'))
+                         RETURNING f.*",
+                    )
+                    .bind(&deleted_job_ids)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
+                         WHERE owner_job_id = ANY($1)",
+                    )
+                    .bind(&deleted_job_ids)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query("DELETE FROM job_blob_refs WHERE job_id = ANY($1)")
+                        .bind(&deleted_job_ids)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+                        .bind(&deleted_job_ids)
+                        .execute(&mut *tx)
+                        .await?;
+
+                    let old_hashes = sqlx::query_scalar::<_, String>(
+                        "SELECT blob_hash FROM beatmapset_files WHERE set_id = $1
+                         UNION
+                         SELECT osu_blob_hash FROM beatmaps
+                         WHERE set_id = $1 AND osu_blob_hash IS NOT NULL",
+                    )
+                    .bind(set_id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    if !old_hashes.is_empty() {
+                        sqlx::query(
+                            "SELECT hash FROM blobs WHERE hash = ANY($1) ORDER BY hash FOR UPDATE",
+                        )
+                        .bind(&old_hashes)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    sqlx::query("DELETE FROM beatmaps WHERE set_id = $1")
+                        .bind(set_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("DELETE FROM beatmapset_files WHERE set_id = $1")
+                        .bind(set_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    let blobs = if old_hashes.is_empty() {
+                        Vec::new()
+                    } else {
+                        sqlx::query_scalar::<_, String>(
+                            "UPDATE blobs
+                             SET status = 'deleting',
+                                 unreferenced_since = COALESCE(unreferenced_since, now())
+                             WHERE status IN ('present', 'pending', 'error') AND hash = ANY($1)
+                               AND NOT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = blobs.hash)
+                               AND NOT EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = blobs.hash AND active)
+                               AND NOT EXISTS (SELECT 1 FROM job_blob_refs
+                                               WHERE blob_hash = blobs.hash AND expires_at > now())
+                             RETURNING hash",
+                        )
+                        .bind(&old_hashes)
+                        .fetch_all(&mut *tx)
+                        .await?
+                    };
+                    sqlx::query("DELETE FROM beatmapsets WHERE id = $1")
+                        .bind(set_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    tx.commit().await?;
+                    return Ok(DeleteJobTxOutcome::Deleted(DeletedJobPlan {
+                        deleted_job_ids,
+                        purged_set_id: Some(set_id),
+                        blobs,
+                        staging_files,
+                    }));
+                }
+            }
+        }
+
+        // 保护谱面集索引与文件, 仅删除该任务记录本身.
+        delete_job_record_only(&mut tx, job_id, target_state == "queued").await?;
+        tx.commit().await?;
+        return Ok(DeleteJobTxOutcome::Deleted(DeletedJobPlan {
+            deleted_job_ids: vec![job_id],
+            purged_set_id: None,
+            blobs: Vec::new(),
+            staging_files: Vec::new(),
+        }));
+    }
+
+    let locked = sqlx::query_scalar::<_, String>("SELECT state::text FROM jobs WHERE id = $1 FOR UPDATE")
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(state) = locked else {
+        tx.rollback().await?;
+        return Ok(DeleteJobTxOutcome::NotFound);
+    };
+    if state == "running" {
+        tx.rollback().await?;
+        return Ok(DeleteJobTxOutcome::Running);
+    }
+
+    delete_job_record_only(&mut tx, job_id, state == "queued").await?;
+    tx.commit().await?;
+    Ok(DeleteJobTxOutcome::Deleted(DeletedJobPlan {
+        deleted_job_ids: vec![job_id],
+        purged_set_id: None,
+        blobs: Vec::new(),
+        staging_files: Vec::new(),
+    }))
+}
+
+async fn delete_job_record_only(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    job_id: i64,
+    is_queued: bool,
+) -> sqlx::Result<()> {
+    if is_queued {
+        sqlx::query(
+            "UPDATE api_queries
+             SET state = 'cancelled', finished_at = COALESCE(finished_at, now()), job_id = NULL
+             WHERE job_id = $1 AND state = 'queued'",
+        )
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query("UPDATE api_queries SET job_id = NULL WHERE job_id = $1")
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE managed_files SET owner_job_id = NULL WHERE owner_job_id = $1")
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM job_blob_refs WHERE job_id = $1")
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM jobs WHERE id = $1")
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 pub async fn claim_failed_job_staging_files(

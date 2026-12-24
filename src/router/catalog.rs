@@ -123,6 +123,7 @@ pub struct BeatmapsetSummary {
     pub disabled: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub disabled_at: Option<OffsetDateTime>,
+    pub disable_reason: Option<String>,
     pub generation: i64,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_updated: Option<OffsetDateTime>,
@@ -153,6 +154,7 @@ impl From<BeatmapsetListRow> for BeatmapsetSummary {
             update_enabled: row.update_enabled,
             disabled: row.disabled,
             disabled_at: row.disabled_at,
+            disable_reason: row.disable_reason,
             generation: row.generation,
             last_updated: row.last_updated,
             last_checked_at: row.last_checked_at,

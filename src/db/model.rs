@@ -663,3 +663,11 @@ pub struct EnqueueOutcome {
     pub job_id: i64,
     pub reused: bool,
 }
+
+#[derive(Debug, Clone)]
+pub struct RemoveSetPlan {
+    pub generation: i64,
+    pub blobs: Vec<String>,
+    pub staging_files: Vec<ManagedFileRow>,
+    pub staging_job_ids: Vec<i64>,
+}

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -13,8 +15,9 @@ use crate::{
     db::{JobKind, JobState},
     entity::history::{AdminEventRow, CleanupHistoryRow, JobHistoryRow, ManagedFileRow},
     mapper::history::{
-        self as history_mapper, AdminEventFilter, CleanupHistoryFilter, JobBatchFilter,
-        JobFileFilter, JobHistoryFilter, RetryJobTxOutcome, RetryJobTxParams,
+        self as history_mapper, AdminEventFilter, CleanupHistoryFilter, DeleteJobTxOutcome,
+        DeletedJobPlan, JobBatchFilter, JobFileFilter, JobHistoryFilter, RetryJobTxOutcome,
+        RetryJobTxParams,
     },
 };
 
@@ -194,6 +197,14 @@ pub struct JobCancelResult {
 pub struct JobRetryAccepted {
     pub job_id: i64,
     pub source_job_id: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct JobDeleteResult {
+    pub job_id: i64,
+    pub deleted_jobs: i64,
+    pub purged_set: bool,
+    pub deleted_files: i64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -617,11 +628,77 @@ async fn enqueue_retry(
     })
 }
 
-#[derive(Deserialize, ToSchema)]
+/// 删除单个非运行中的任务记录; 若为未就绪的失败导入任务, 连带清理相关失败任务、索引与文件.
+#[utoipa::path(
+    delete,
+    path = "/api/admin/jobs/{id}",
+    tag = "admin",
+    params(("id" = i64, Path, description = "job id")),
+    responses(
+        (status = 200, body = JobDeleteResult),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn delete_job(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<JobDeleteResult>, WebError> {
+    let (plan, files_deleted, files_failed) = execute_delete_job(&state, id).await?;
+    if files_failed > 0 {
+        tracing::warn!(
+            job_id = id,
+            deleted = files_deleted,
+            failed = files_failed,
+            "some files deferred to gc during delete_job"
+        );
+    }
+    Ok(Json(JobDeleteResult {
+        job_id: id,
+        deleted_jobs: plan.deleted_job_ids.len() as i64,
+        purged_set: plan.purged_set_id.is_some(),
+        deleted_files: files_deleted as i64,
+    }))
+}
+
+async fn execute_delete_job(
+    state: &AppState,
+    id: i64,
+) -> Result<(DeletedJobPlan, u64, u64), WebError> {
+    let mirror = &state.jobs.mirror;
+    let plan = match history_mapper::delete_job_tx(&mirror.db.pool, id).await? {
+        DeleteJobTxOutcome::Deleted(plan) => plan,
+        DeleteJobTxOutcome::NotFound => return Err(WebError::not_found(MissingReason::Missing)),
+        DeleteJobTxOutcome::Running => {
+            return Err(WebError::Conflict(
+                "running job cannot be deleted; cancel it first".into(),
+            ));
+        }
+    };
+    super::admin::audit(state, "delete_job", "job", Some(id)).await;
+    if let Some(set_id) = plan.purged_set_id {
+        super::admin::audit(state, "purge_set", "beatmapset", Some(set_id)).await;
+    }
+    let outcome = mirror
+        .storage
+        .delete_claimed(
+            &mirror.db,
+            &plan.blobs,
+            &plan.staging_files,
+            &plan.deleted_job_ids,
+        )
+        .await;
+    Ok((plan, outcome.deleted, outcome.failed))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobBatchAction {
     Retry,
     Cleanup,
+    Delete,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -631,7 +708,8 @@ pub struct JobBatchRequest {
     pub preview: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub as_of: OffsetDateTime,
-    pub state: String,
+    #[serde(default)]
+    pub state: Option<String>,
     pub kind: Option<String>,
     pub set_id: Option<u32>,
     #[serde(default, with = "time::serde::rfc3339::option")]
@@ -645,13 +723,16 @@ pub struct JobBatchRequest {
 pub struct JobBatchResult {
     pub matched: i64,
     pub processed: i64,
+    pub related_jobs: i64,
+    pub sets: i64,
     pub skipped: i64,
     pub failed: i64,
     pub files: i64,
     pub next_cursor: Option<i64>,
 }
 
-/// 预览统计全部匹配任务, 执行按 id 倒序分批. 清理包含原上传包, 不删除任务历史.
+/// 预览统计全部匹配任务, 执行按 id 倒序分批.
+/// retry / cleanup 仅作用于失败任务; delete 作用于全部非运行中任务, 且仅未就绪失败导入会连带删索引与文件.
 #[utoipa::path(
     post,
     path = "/api/admin/jobs/batch",
@@ -669,17 +750,33 @@ pub async fn batch_jobs(
     Json(body): Json<JobBatchRequest>,
 ) -> Result<Json<JobBatchResult>, WebError> {
     const BATCH: u32 = 100;
-    validate_choice("state", Some(&body.state), &["failed"])?;
+    let state_filter = body.state.as_deref().filter(|s| !s.is_empty());
+    match body.action {
+        JobBatchAction::Retry | JobBatchAction::Cleanup => {
+            if state_filter != Some("failed") {
+                return Err(WebError::BadRequest("invalid state".into()));
+            }
+        }
+        JobBatchAction::Delete => {
+            validate_choice("state", state_filter, JOB_STATES)?;
+            if state_filter == Some("running") {
+                return Err(WebError::BadRequest(
+                    "running jobs cannot be batch deleted; cancel them first".into(),
+                ));
+            }
+        }
+    }
     validate_choice("kind", body.kind.as_deref(), JOB_KINDS)?;
     validate_range(body.from, body.to)?;
     let filter = JobBatchFilter {
         cursor: body.cursor,
         kind: body.kind.as_deref(),
-        state: &body.state,
+        state: state_filter,
         set_id: body.set_id.map(i64::from),
         from: body.from,
         to: body.to,
         as_of: body.as_of,
+        exclude_running: body.action == JobBatchAction::Delete,
     };
     let pool = &state.jobs.mirror.db.pool;
     let mut result = JobBatchResult::default();
@@ -691,10 +788,38 @@ pub async fn batch_jobs(
     let (ids, page) = into_page(raw_ids, BATCH, |id| *id);
     result.matched = ids.len() as i64;
     result.next_cursor = page.next_cursor;
+    let batch_id_set: HashSet<i64> = ids.iter().copied().collect();
+    let mut deleted_in_batch: HashSet<i64> = HashSet::new();
     for id in ids {
+        if body.action == JobBatchAction::Delete && deleted_in_batch.contains(&id) {
+            result.processed += 1;
+            continue;
+        }
         let outcome = match body.action {
             JobBatchAction::Retry => enqueue_retry(&state, id, true).await.map(|_| true),
             JobBatchAction::Cleanup => cleanup_failed_job(&state, id, &mut result.files).await,
+            JobBatchAction::Delete => match execute_delete_job(&state, id).await {
+                Ok((plan, files_deleted, files_failed)) => {
+                    result.files += files_deleted as i64;
+                    if plan.purged_set_id.is_some() {
+                        result.sets += 1;
+                    }
+                    let mut extra = 0i64;
+                    for deleted_id in plan.deleted_job_ids {
+                        deleted_in_batch.insert(deleted_id);
+                        if deleted_id != id && !batch_id_set.contains(&deleted_id) {
+                            extra += 1;
+                        }
+                    }
+                    result.related_jobs += extra;
+                    if files_failed > 0 {
+                        Err(WebError::Internal)
+                    } else {
+                        Ok(true)
+                    }
+                }
+                Err(err) => Err(err),
+            },
         };
         match outcome {
             Ok(true) => result.processed += 1,
@@ -831,7 +956,7 @@ pub(super) fn router() -> utoipa_axum::router::OpenApiRouter<super::AppState> {
     let router = router.routes(routes!(get_admin_event));
     let router = router.routes(routes!(list_jobs));
     let router = router.routes(routes!(batch_jobs));
-    let router = router.routes(routes!(get_job));
+    let router = router.routes(routes!(get_job, delete_job));
     let router = router.routes(routes!(list_job_files));
     let router = router.routes(routes!(cancel_job));
     let router = router.routes(routes!(retry_job));

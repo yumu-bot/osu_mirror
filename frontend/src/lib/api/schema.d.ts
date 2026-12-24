@@ -546,7 +546,8 @@ export interface paths {
     get: operations["get_job"];
     put?: never;
     post?: never;
-    delete?: never;
+    /** 删除单个非运行中的任务记录. */
+    delete: operations["delete_job"];
     options?: never;
     head?: never;
     patch?: never;
@@ -1272,6 +1273,7 @@ export interface components {
       disabled: boolean;
       /** Format: date-time */
       disabled_at?: string | null;
+      disable_reason?: string | null;
       /** Format: int64 */
       generation: number;
       /** Format: int64 */
@@ -1352,6 +1354,7 @@ export interface components {
       disabled: boolean;
       /** Format: date-time */
       disabled_at?: string | null;
+      disable_reason?: string | null;
       /** Format: int64 */
       generation: number;
       /** Format: int64 */
@@ -1684,7 +1687,16 @@ export interface components {
       job_id: number;
       state: string;
     };
-    JobBatchAction: "retry" | "cleanup";
+    JobDeleteResult: {
+      /** Format: int64 */
+      deleted_files: number;
+      /** Format: int64 */
+      deleted_jobs: number;
+      /** Format: int64 */
+      job_id: number;
+      purged_set: boolean;
+    };
+    JobBatchAction: "retry" | "cleanup" | "delete";
     JobBatchRequest: {
       action: components["schemas"]["JobBatchAction"];
       /** Format: date-time */
@@ -1694,7 +1706,7 @@ export interface components {
       kind?: string | null;
       preview: boolean;
       set_id?: number | null;
-      state: string;
+      state?: string | null;
       to?: string | null;
     };
     JobBatchResult: {
@@ -1703,6 +1715,8 @@ export interface components {
       matched: number;
       next_cursor?: number | null;
       processed: number;
+      related_jobs: number;
+      sets: number;
       skipped: number;
     };
     JobHistoryDetail: {
@@ -3570,6 +3584,52 @@ export interface operations {
         };
       };
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  delete_job: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description job id */
+        id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["JobDeleteResult"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      409: {
         headers: {
           [name: string]: unknown;
         };

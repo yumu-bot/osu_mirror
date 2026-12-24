@@ -176,15 +176,15 @@ pub async fn delete_beatmapset(
     Path(id): Path<u32>,
     Query(query): Query<DeleteSetQuery>,
 ) -> Result<StatusCode, WebError> {
-    let db = &state.jobs.mirror.db;
-    let Some(row) = db.get_set_by_official(id as i64).await? else {
+    let mirror = &state.jobs.mirror;
+    let Some(row) = mirror.db.get_set_by_official(id as i64).await? else {
         return Err(WebError::not_found(MissingReason::Missing));
     };
     let action = if query.hard == Some(true) {
-        db.purge_set(row.id).await?;
+        mirror.purge_set(row.id).await?;
         "purge_set"
     } else {
-        db.disable_set(row.id, "admin delete").await?;
+        mirror.disable_set(row.id, "admin delete").await?;
         "delete_set"
     };
     audit(&state, action, "beatmapset", Some(row.id)).await;

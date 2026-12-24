@@ -318,6 +318,52 @@ impl Mirror {
         Ok(())
     }
 
+    /// 禁用谱面集并立即永久删除无引用的磁盘 blob 与暂存文件, 保留禁用记录供独立查询.
+    pub async fn disable_set(&self, set_id: i64, reason: &str) -> Result<i64, MirrorError> {
+        let plan = self.db.disable_set_with_plan(set_id, reason).await?;
+        let outcome = self
+            .storage
+            .delete_claimed(
+                &self.db,
+                &plan.blobs,
+                &plan.staging_files,
+                &plan.staging_job_ids,
+            )
+            .await;
+        if outcome.failed > 0 {
+            tracing::warn!(
+                set_id,
+                deleted = outcome.deleted,
+                failed = outcome.failed,
+                "some files deferred to gc during disable_set"
+            );
+        }
+        Ok(plan.generation)
+    }
+
+    /// 彻底移除谱面集记录并立即删除无引用的磁盘 blob 与暂存文件.
+    pub async fn purge_set(&self, set_id: i64) -> Result<(), MirrorError> {
+        let plan = self.db.purge_set_with_plan(set_id).await?;
+        let outcome = self
+            .storage
+            .delete_claimed(
+                &self.db,
+                &plan.blobs,
+                &plan.staging_files,
+                &plan.staging_job_ids,
+            )
+            .await;
+        if outcome.failed > 0 {
+            tracing::warn!(
+                set_id,
+                deleted = outcome.deleted,
+                failed = outcome.failed,
+                "some files deferred to gc during purge_set"
+            );
+        }
+        Ok(())
+    }
+
     pub async fn archive(
         &self,
         token: LeaseToken,

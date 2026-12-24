@@ -12,6 +12,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     db::{DbError, PatchSet, SetSource},
     jobs::{error::JobsError, model::CacheState},
+    mirror::error::MirrorError,
 };
 
 use super::{
@@ -130,6 +131,16 @@ fn job_item_error(error: &JobsError) -> String {
         JobsError::Db(DbError::SetDisabled(_)) => "beatmapset is disabled".into(),
         JobsError::Db(DbError::SetNotFound(_)) => "beatmapset not found".into(),
         JobsError::Db(DbError::QueueFull) => "job queue is full".into(),
+        other => {
+            tracing::warn!(error = %other, "admin batch action failed");
+            "action failed".into()
+        }
+    }
+}
+
+fn mirror_item_error(error: &MirrorError) -> String {
+    match error {
+        MirrorError::Db(db) => db_item_error(db),
         other => {
             tracing::warn!(error = %other, "admin batch action failed");
             "action failed".into()
@@ -374,7 +385,12 @@ async fn disable_item(state: &AppState, set_id: u32) -> ActionItem {
         }
     };
     let was_disabled = row.is_disabled();
-    match db.disable_set(row.id, "admin batch disable").await {
+    match state
+        .jobs
+        .mirror
+        .disable_set(row.id, "admin batch disable")
+        .await
+    {
         Ok(_) => {
             audit(state, "delete_set", "beatmapset", Some(row.id)).await;
             ok_item(
@@ -387,7 +403,7 @@ async fn disable_item(state: &AppState, set_id: u32) -> ActionItem {
             )
         }
         Err(error) => {
-            let detail = db_item_error(&error);
+            let detail = mirror_item_error(&error);
             audit_failure(state, "delete_set", set_id, &detail).await;
             failed_item(set_id, "failed", detail)
         }

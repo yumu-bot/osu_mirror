@@ -19,7 +19,15 @@
   import { Label } from "#lib/components/ui/label";
   import { Badge } from "#lib/components/ui/badge";
   import { Checkbox } from "#lib/components/ui/checkbox";
-  import { Search, RefreshCw, Plus, Upload } from "@lucide/svelte";
+  import {
+    Search,
+    RefreshCw,
+    Plus,
+    Upload,
+    Trash2,
+    RotateCcw,
+    Ban,
+  } from "@lucide/svelte";
 
   type BeatmapsetSummary = components["schemas"]["BeatmapsetSummary"];
   type CatalogPagination = components["schemas"]["CatalogPagination"];
@@ -107,10 +115,12 @@
     };
     if (keyword.trim()) query.keyword = keyword.trim();
     if (source) query.source = source;
-    if (readyFilter === "true") query.ready = true;
-    if (readyFilter === "false") query.ready = false;
-    if (incompleteFilter) query.incomplete = incompleteFilter === "true";
-    if (checksumFilter) query.checksum_failed = checksumFilter === "true";
+    if (disabledFilter !== "true") {
+      if (readyFilter === "true") query.ready = true;
+      if (readyFilter === "false") query.ready = false;
+      if (incompleteFilter) query.incomplete = incompleteFilter === "true";
+      if (checksumFilter) query.checksum_failed = checksumFilter === "true";
+    }
     if (disabledFilter === "true") query.disabled = true;
     if (disabledFilter === "false") query.disabled = false;
     if (statusFilter) query.status = statusFilter;
@@ -128,11 +138,96 @@
     selectedIds = [];
   }
 
+  function switchDisabledView(value: "" | "false" | "true") {
+    disabledFilter = value;
+    if (value === "true") {
+      readyFilter = "";
+      incompleteFilter = "";
+      checksumFilter = "";
+    }
+    pageNum = 1;
+    load();
+  }
+
+  async function deleteAndDisableSet(sid: number) {
+    if (
+      !confirm(
+        `确认删除谱面集 #${sid}？将禁用该谱面集（不再缓存），并立即永久删除其实际文件与索引，保留禁用记录以便在「已禁用」中独立查询。`,
+      )
+    )
+      return;
+    batchLoading = true;
+    error = "";
+    feedback = "";
+    const { error: err } = await api.DELETE("/api/admin/beatmapsets/{id}", {
+      params: { path: { id: sid }, query: { hard: false } },
+    });
+    batchLoading = false;
+    if (err) {
+      error = formatApiError(err, "删除谱面集失败");
+      return;
+    }
+    feedback = `已删除谱面集 #${sid} 的文件与索引并禁用（可在「已禁用」中查询）`;
+    await load();
+  }
+
+  async function restoreSet(sid: number) {
+    batchLoading = true;
+    error = "";
+    feedback = "";
+    const { error: err } = await api.POST(
+      "/api/admin/beatmapsets/{id}/restore",
+      {
+        params: { path: { id: sid } },
+      },
+    );
+    batchLoading = false;
+    if (err) {
+      error = formatApiError(err, "恢复谱面集失败");
+      return;
+    }
+    feedback = `谱面集 #${sid} 已恢复`;
+    await load();
+  }
+
+  async function purgeSetRecord(sid: number) {
+    if (
+      !confirm(
+        `确认彻底移除记录 #${sid}？此操作不可逆，移除后不再处于禁用状态（允许后续重新缓存）。`,
+      )
+    )
+      return;
+    batchLoading = true;
+    error = "";
+    feedback = "";
+    const { error: err } = await api.DELETE("/api/admin/beatmapsets/{id}", {
+      params: { path: { id: sid }, query: { hard: true } },
+    });
+    batchLoading = false;
+    if (err) {
+      error = formatApiError(err, "移除记录失败");
+      return;
+    }
+    feedback = `已彻底移除谱面集 #${sid} 记录`;
+    await load();
+  }
+
+  async function batchDeleteAndDisable() {
+    if (selectedIds.length === 0) return;
+    if (
+      !confirm(
+        `确认删除选中的 ${selectedIds.length} 个谱面集？将禁用这些谱面集（不再缓存），并立即永久删除其实际文件与索引，保留禁用记录以便查询。`,
+      )
+    )
+      return;
+    await runBatch("disable");
+  }
+
   async function batchHardDelete() {
     if (selectedIds.length === 0) return;
     if (
       !confirm(
-        `确认永久彻底删除选中的 ${selectedIds.length} 个谱面集？此操作不可逆！`,
+        `确认彻底移除选中的 ${selectedIds.length} 个谱面集记录？此操作不可逆，且移除后不再处于禁用状态（允许后续重新缓存）。`,
       )
     )
       return;
@@ -156,7 +251,7 @@
         failed += 1;
       }
     }
-    feedback = `批量彻底删除完成：成功 ${succeeded}，失败 ${failed}`;
+    feedback = `批量移除记录完成：成功 ${succeeded}，失败 ${failed}`;
     await load();
   }
 
@@ -294,6 +389,41 @@
 </script>
 
 <div class="space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="inline-flex items-center gap-1 rounded-md border bg-muted/40 p-1">
+      <Button
+        size="sm"
+        variant={disabledFilter === "" ? "default" : "ghost"}
+        class="h-7 px-3 text-xs"
+        onclick={() => switchDisabledView("")}
+      >
+        全部
+      </Button>
+      <Button
+        size="sm"
+        variant={disabledFilter === "false" ? "default" : "ghost"}
+        class="h-7 px-3 text-xs"
+        onclick={() => switchDisabledView("false")}
+      >
+        正常
+      </Button>
+      <Button
+        size="sm"
+        variant={disabledFilter === "true" ? "destructive" : "ghost"}
+        class="h-7 gap-1 px-3 text-xs"
+        onclick={() => switchDisabledView("true")}
+      >
+        <Ban class="size-3.5" />
+        已禁用
+      </Button>
+    </div>
+    {#if disabledFilter === "true"}
+      <span class="text-xs text-muted-foreground">
+        已禁用谱面集不再缓存，即使无文件/索引也可在此独立查询与恢复
+      </span>
+    {/if}
+  </div>
+
   <div
     class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
   >
@@ -303,7 +433,7 @@
           class="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground"
         />
         <Input
-          placeholder="搜索标题 / 艺术家 / 作者..."
+          placeholder="搜索标题 / 艺术家 / 作者 / Set ID..."
           class="pl-8"
           bind:value={keyword}
         />
@@ -320,44 +450,46 @@
         <option value="official">官方</option>
         <option value="upload">上传</option>
       </select>
-      <select
-        class="h-9 rounded-md border bg-background px-2.5 text-sm"
-        bind:value={readyFilter}
-        onchange={() => {
-          pageNum = 1;
-          load();
-        }}
-      >
-        <option value="">全部就绪状态</option>
-        <option value="true">就绪</option>
-        <option value="false">未就绪</option>
-      </select>
-      <select
-        class="h-9 rounded-md border bg-background px-2.5 text-sm"
-        aria-label="完整性"
-        bind:value={incompleteFilter}
-        onchange={() => {
-          pageNum = 1;
-          load();
-        }}
-      >
-        <option value="">全部完整性状态</option>
-        <option value="false">完整</option>
-        <option value="true">不完整</option>
-      </select>
-      <select
-        class="h-9 rounded-md border bg-background px-2.5 text-sm"
-        aria-label="校验状态"
-        bind:value={checksumFilter}
-        onchange={() => {
-          pageNum = 1;
-          load();
-        }}
-      >
-        <option value="">全部校验状态</option>
-        <option value="false">校验通过</option>
-        <option value="true">校验不通过</option>
-      </select>
+      {#if disabledFilter !== "true"}
+        <select
+          class="h-9 rounded-md border bg-background px-2.5 text-sm"
+          bind:value={readyFilter}
+          onchange={() => {
+            pageNum = 1;
+            load();
+          }}
+        >
+          <option value="">全部就绪状态</option>
+          <option value="true">就绪</option>
+          <option value="false">未就绪</option>
+        </select>
+        <select
+          class="h-9 rounded-md border bg-background px-2.5 text-sm"
+          aria-label="完整性"
+          bind:value={incompleteFilter}
+          onchange={() => {
+            pageNum = 1;
+            load();
+          }}
+        >
+          <option value="">全部完整性状态</option>
+          <option value="false">完整</option>
+          <option value="true">不完整</option>
+        </select>
+        <select
+          class="h-9 rounded-md border bg-background px-2.5 text-sm"
+          aria-label="校验状态"
+          bind:value={checksumFilter}
+          onchange={() => {
+            pageNum = 1;
+            load();
+          }}
+        >
+          <option value="">全部校验状态</option>
+          <option value="false">校验通过</option>
+          <option value="true">校验不通过</option>
+        </select>
+      {/if}
       <select
         class="h-9 rounded-md border bg-background px-2.5 text-sm"
         bind:value={statusFilter}
@@ -374,18 +506,6 @@
         <option value="pending">Pending</option>
         <option value="wip">WIP</option>
         <option value="graveyard">Graveyard</option>
-      </select>
-      <select
-        class="h-9 rounded-md border bg-background px-2.5 text-sm"
-        bind:value={disabledFilter}
-        onchange={() => {
-          pageNum = 1;
-          load();
-        }}
-      >
-        <option value="">全部启用状态</option>
-        <option value="false">正常</option>
-        <option value="true">已禁用</option>
       </select>
       <Button type="submit" size="sm" variant="secondary">查询</Button>
     </form>
@@ -457,19 +577,19 @@
       </Button>
       <Button
         size="sm"
-        variant="outline"
+        variant="destructive"
         disabled={batchLoading}
-        onclick={() => runBatch("disable")}
+        onclick={batchDeleteAndDisable}
       >
-        批量禁用
+        批量删除 (禁用并清文件)
       </Button>
       <Button
         size="sm"
-        variant="destructive"
+        variant="outline"
         disabled={batchLoading}
         onclick={batchHardDelete}
       >
-        批量彻底删除
+        批量移除记录
       </Button>
     </div>
   {/if}
@@ -551,6 +671,48 @@
               <span class="font-mono">{formatBytes(item.stats.total_size)}</span
               >
             </div>
+            {#if item.disabled && item.disabled_at}
+              <div class="text-xs text-muted-foreground">
+                禁用时间: {formatDateTime(item.disabled_at)}{item.disable_reason
+                  ? ` · ${item.disable_reason}`
+                  : ""}
+              </div>
+            {/if}
+            <div class="flex justify-end gap-1.5 pt-1">
+              {#if item.disabled}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={batchLoading}
+                  onclick={() => restoreSet(sid)}
+                  class="h-7 gap-1 px-2 text-xs"
+                >
+                  <RotateCcw class="size-3.5" />
+                  恢复
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={batchLoading}
+                  onclick={() => purgeSetRecord(sid)}
+                  class="h-7 gap-1 px-2 text-xs text-destructive"
+                >
+                  <Trash2 class="size-3.5" />
+                  移除记录
+                </Button>
+              {:else}
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={batchLoading}
+                  onclick={() => deleteAndDisableSet(sid)}
+                  class="h-7 gap-1 px-2 text-xs"
+                >
+                  <Trash2 class="size-3.5" />
+                  删除
+                </Button>
+              {/if}
+            </div>
           </Card.Content>
         </Card.Root>
       {/each}
@@ -575,14 +737,15 @@
             <Table.Head>来源 / 状态</Table.Head>
             <Table.Head class="text-right">谱面 / 文件</Table.Head>
             <Table.Head class="text-right">占用空间</Table.Head>
-            <Table.Head>更新时间</Table.Head>
+            <Table.Head>{disabledFilter === "true" ? "禁用时间" : "更新时间"}</Table.Head>
+            <Table.Head class="text-right">操作</Table.Head>
           </Table.Row>
         </Table.Header>
         <Table.Body>
           {#if loading && items.length === 0}
             <Table.Row>
               <Table.Cell
-                colspan={7}
+                colspan={8}
                 class="py-8 text-center text-sm text-muted-foreground"
               >
                 加载中...
@@ -591,7 +754,7 @@
           {:else if items.length === 0}
             <Table.Row>
               <Table.Cell
-                colspan={7}
+                colspan={8}
                 class="py-8 text-center text-sm text-muted-foreground"
               >
                 暂无谱面集数据
@@ -656,7 +819,50 @@
                   {formatBytes(item.stats.total_size)}
                 </Table.Cell>
                 <Table.Cell class="text-xs text-muted-foreground">
-                  {formatDateTime(item.updated_at)}
+                  {#if disabledFilter === "true" && item.disabled_at}
+                    <div>{formatDateTime(item.disabled_at)}</div>
+                    {#if item.disable_reason}
+                      <div class="truncate max-w-40 text-[11px]" title={item.disable_reason}>
+                        {item.disable_reason}
+                      </div>
+                    {/if}
+                  {:else}
+                    {formatDateTime(item.updated_at)}
+                  {/if}
+                </Table.Cell>
+                <Table.Cell class="text-right">
+                  <div class="flex justify-end gap-1">
+                    {#if item.disabled}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={batchLoading}
+                        onclick={() => restoreSet(sid)}
+                        title="恢复"
+                      >
+                        <RotateCcw class="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={batchLoading}
+                        onclick={() => purgeSetRecord(sid)}
+                        title="彻底移除记录（允许重新缓存）"
+                      >
+                        <Trash2 class="size-3.5 text-destructive" />
+                      </Button>
+                    {:else}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={batchLoading}
+                        onclick={() => deleteAndDisableSet(sid)}
+                        title="删除（禁用不再缓存并永久删除文件与索引）"
+                      >
+                        <Trash2 class="size-3.5 text-destructive" />
+                      </Button>
+                    {/if}
+                  </div>
                 </Table.Cell>
               </Table.Row>
             {/each}
