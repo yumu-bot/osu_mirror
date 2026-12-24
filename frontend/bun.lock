@@ -6,7 +6,7 @@
       "name": "frontend",
       "dependencies": {
         "@lucide/svelte": "^1.91.0",
-        "@spring/osu-preview": "https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.2/osu-preview.tgz",
+        "@spring/osu-preview": "https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.3/osu-preview-1.6.3.tgz",
         "clsx": "^2.1.1",
         "mode-watcher": "^1.1.0",
         "openapi-fetch": "^0.17.0",
@@ -99,7 +99,7 @@
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.2", "", {}, "sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA=="],
 
-    "@spring/osu-preview": ["@your-scope/osu-preview@https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.2/osu-preview.tgz", {}, "sha512-74OrdW+CBNEMJSJdAq0uFjdPknqAPqt3QttcrdTfCVq/NV85asFtoiTtcgJV4Dt0illg69WRycL0YtBYuD8xyQ=="],
+    "@spring/osu-preview": ["@your-scope/osu-preview@https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.3/osu-preview-1.6.3.tgz", {}, "sha512-Re/I45tOwbNcxaCU5bPmb1wwBRz3GHWYeLxfWDlNfK/9DVOLdNfkNcQaHu7Jln8tj8WHbuYUu/38Z7OV6yKhtw=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 

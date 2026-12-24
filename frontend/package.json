@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@lucide/svelte": "^1.91.0",
-    "@spring/osu-preview": "https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.2/osu-preview.tgz",
+    "@spring/osu-preview": "https://github.com/HollisMeynell/osu-beatmap-preview/releases/download/v1.6.3/osu-preview-1.6.3.tgz",
     "clsx": "^2.1.1",
     "mode-watcher": "^1.1.0",
     "openapi-fetch": "^0.17.0",
