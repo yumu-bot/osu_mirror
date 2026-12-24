@@ -5,12 +5,24 @@ use std::{
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, Query, State},
+    http::header,
 };
 use serde::{Deserialize, Serialize};
 use time::{Duration as TimeDuration, OffsetDateTime};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+pub use crate::entity::overview::{
+    AccountOverview, ApiEventStats, ApiQueryStats, BeatmapsetOverview, BlobCleanupPreview,
+    BlobInfo, BlobStorageStats, JobKindStats, JobSummary, ManagedCleanupPreview, ManagedFileInfo,
+    ManagedStorageStats, ReferenceStorageStats,
+};
+use crate::{
+    entity::overview::{BlobBeatmapReferenceRow, BlobFileReferenceRow, BlobJobReferenceRow},
+    mapper::overview as overview_mapper,
+};
 
 use super::{
     AppState,
@@ -41,10 +53,6 @@ pub(super) fn router() -> OpenApiRouter<super::AppState> {
         .routes(routes!(list_managed_files))
         .routes(routes!(get_managed_file))
         .routes(routes!(preview_cleanup))
-}
-
-fn pool(state: &AppState) -> &sqlx::PgPool {
-    &state.jobs.mirror.db.pool
 }
 
 fn ensure_allowed(value: Option<&str>, allowed: &[&str], field: &str) -> Result<(), WebError> {
@@ -124,31 +132,6 @@ pub struct OverviewPagination {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct BeatmapsetOverview {
-    pub total: i64,
-    pub ready: i64,
-    pub pending: i64,
-    pub disabled: i64,
-    pub update_enabled: i64,
-    pub official: i64,
-    pub upload: i64,
-    pub due_checks: i64,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub last_updated_at: Option<OffsetDateTime>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct JobKindStats {
-    pub kind: String,
-    pub total: i64,
-    pub queued: i64,
-    pub running: i64,
-    pub succeeded: i64,
-    pub failed: i64,
-    pub cancelled: i64,
-}
-
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct JobStats {
     #[serde(with = "time::serde::rfc3339")]
@@ -164,18 +147,6 @@ pub struct JobStats {
     #[serde(with = "time::serde::rfc3339::option")]
     pub oldest_running_at: Option<OffsetDateTime>,
     pub by_kind: Vec<JobKindStats>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct AccountOverview {
-    pub total: i64,
-    pub enabled: i64,
-    pub with_session: i64,
-    pub cooling_down: i64,
-    pub exhausted: i64,
-    pub daily_capacity: i64,
-    pub used_24h: i64,
-    pub remaining_24h: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -197,44 +168,6 @@ pub struct DownloadStats {
     pub accounts: AccountOverview,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct BlobStorageStats {
-    pub total: i64,
-    pub pending: i64,
-    pub present: i64,
-    pub deleting: i64,
-    pub deleted: i64,
-    pub error: i64,
-    pub bytes_present: i64,
-    pub bytes_pending_or_error: i64,
-    pub unreferenced: i64,
-    pub bytes_unreferenced: i64,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct ManagedStorageStats {
-    pub total: i64,
-    pub planned: i64,
-    pub present: i64,
-    pub deleting: i64,
-    pub deleted: i64,
-    pub error: i64,
-    pub active: i64,
-    pub expired: i64,
-    pub bytes_present: i64,
-    pub bytes_expired: i64,
-    pub unknown_size: i64,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct ReferenceStorageStats {
-    pub files: i64,
-    pub file_bytes: i64,
-    pub beatmaps: i64,
-    pub referenced_blobs: i64,
-    pub referenced_blob_bytes: i64,
-}
-
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct StorageStats {
     #[serde(with = "time::serde::rfc3339")]
@@ -242,30 +175,6 @@ pub struct StorageStats {
     pub blobs: BlobStorageStats,
     pub managed_files: ManagedStorageStats,
     pub references: ReferenceStorageStats,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct ApiEventStats {
-    pub total: i64,
-    pub counted: i64,
-    pub reserved: i64,
-    pub sent: i64,
-    pub failed: i64,
-    pub not_sent: i64,
-    pub unknown: i64,
-    pub background: i64,
-    pub admin: i64,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct ApiQueryStats {
-    pub total: i64,
-    pub queued: i64,
-    pub running: i64,
-    pub done: i64,
-    pub failed: i64,
-    pub cancelled: i64,
-    pub known_missing: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -295,7 +204,7 @@ pub struct Dashboard {
 }
 
 struct CachedDashboard {
-    dashboard: Dashboard,
+    payload: Bytes,
     stored_at: Instant,
 }
 
@@ -305,40 +214,22 @@ fn dashboard_cache() -> &'static Mutex<Option<CachedDashboard>> {
     DASHBOARD_CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn cached_dashboard() -> Option<Dashboard> {
+fn cached_dashboard() -> Option<Bytes> {
     let cache = dashboard_cache()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let cached = cache.as_ref()?;
-    (cached.stored_at.elapsed() < DASHBOARD_TTL).then(|| cached.dashboard.clone())
+    (cached.stored_at.elapsed() < DASHBOARD_TTL).then(|| cached.payload.clone())
 }
 
-fn store_dashboard(dashboard: &Dashboard) {
+fn store_dashboard(payload: Bytes) {
     let mut cache = dashboard_cache()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     *cache = Some(CachedDashboard {
-        dashboard: dashboard.clone(),
+        payload,
         stored_at: Instant::now(),
     });
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct BlobInfo {
-    pub hash: String,
-    pub size: i64,
-    pub crc32: i64,
-    pub status: String,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub unreferenced_since: Option<OffsetDateTime>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub deleted_at: Option<OffsetDateTime>,
-    pub last_error: Option<String>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    pub file_refs: i64,
-    pub beatmap_refs: i64,
-    pub job_refs: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -375,61 +266,16 @@ pub struct BlobReferencePage {
     pub pagination: OverviewPagination,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct ManagedFileInfo {
-    pub id: i64,
-    pub rel_path: String,
-    pub category: String,
-    pub owner_job_id: Option<i64>,
-    pub status: String,
-    pub size: Option<i64>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub expires_at: Option<OffsetDateTime>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub deleted_at: Option<OffsetDateTime>,
-    pub last_error: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ManagedFilePage {
     pub items: Vec<ManagedFileInfo>,
     pub pagination: OverviewPagination,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct JobSummary {
-    pub id: i64,
-    pub kind: String,
-    pub state: String,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub started_at: Option<OffsetDateTime>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub finished_at: Option<OffsetDateTime>,
-}
-
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ManagedFileDetail {
     pub file: ManagedFileInfo,
     pub owner_job: Option<JobSummary>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct BlobCleanupPreview {
-    pub candidates: i64,
-    pub bytes: i64,
-    pub blocked_current: i64,
-    pub blocked_job: i64,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
-pub struct ManagedCleanupPreview {
-    pub candidates: i64,
-    pub bytes: i64,
-    pub unknown_size: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -472,66 +318,15 @@ pub struct ManagedFileListQuery {
 }
 
 async fn load_beatmapset_overview(state: &AppState) -> Result<BeatmapsetOverview, WebError> {
-    let row = sqlx::query_as::<_, BeatmapsetOverview>(
-        r#"
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE ready AND disabled_at IS NULL) AS ready,
-            count(*) FILTER (WHERE NOT ready AND disabled_at IS NULL) AS pending,
-            count(*) FILTER (WHERE disabled_at IS NOT NULL) AS disabled,
-            count(*) FILTER (WHERE update_enabled AND disabled_at IS NULL) AS update_enabled,
-            count(*) FILTER (WHERE source = 'official') AS official,
-            count(*) FILTER (WHERE source = 'upload') AS upload,
-            count(*) FILTER (
-                WHERE update_enabled
-                  AND ready
-                  AND disabled_at IS NULL
-                  AND next_check_at IS NOT NULL
-                  AND next_check_at <= now()
-            ) AS due_checks,
-            max(last_updated) AS last_updated_at
-        FROM beatmapsets
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
-    Ok(row)
+    Ok(overview_mapper::fetch_beatmapset_overview(&state.jobs.mirror.db.pool).await?)
 }
 
 async fn load_job_stats(state: &AppState) -> Result<JobStats, WebError> {
-    let totals = sqlx::query_as::<_, JobTotals>(
-        r#"
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE state = 'queued') AS queued,
-            count(*) FILTER (WHERE state = 'running') AS running,
-            count(*) FILTER (WHERE state = 'succeeded') AS succeeded,
-            count(*) FILTER (WHERE state = 'failed') AS failed,
-            count(*) FILTER (WHERE state = 'cancelled') AS cancelled,
-            min(run_after) FILTER (WHERE state = 'queued') AS oldest_queued_at,
-            min(started_at) FILTER (WHERE state = 'running') AS oldest_running_at
-        FROM jobs
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
-    let by_kind = sqlx::query_as::<_, JobKindStats>(
-        r#"
-        SELECT
-            kind,
-            count(*) AS total,
-            count(*) FILTER (WHERE state = 'queued') AS queued,
-            count(*) FILTER (WHERE state = 'running') AS running,
-            count(*) FILTER (WHERE state = 'succeeded') AS succeeded,
-            count(*) FILTER (WHERE state = 'failed') AS failed,
-            count(*) FILTER (WHERE state = 'cancelled') AS cancelled
-        FROM jobs
-        GROUP BY kind
-        ORDER BY kind
-        "#,
-    )
-    .fetch_all(pool(state))
-    .await?;
+    let pool = &state.jobs.mirror.db.pool;
+    let (totals, by_kind) = tokio::try_join!(
+        overview_mapper::fetch_job_totals(pool),
+        overview_mapper::fetch_job_kind_stats(pool),
+    )?;
     Ok(JobStats {
         generated_at: OffsetDateTime::now_utc(),
         total: totals.total,
@@ -546,108 +341,31 @@ async fn load_job_stats(state: &AppState) -> Result<JobStats, WebError> {
     })
 }
 
-async fn load_account_overview(
-    state: &AppState,
-    cutoff: OffsetDateTime,
-) -> Result<AccountOverview, WebError> {
-    let row = sqlx::query_as::<_, AccountOverview>(
-        r#"
-        WITH account_usage AS (
-            SELECT
-                e.account_id,
-                count(*) FILTER (
-                    WHERE e.reserved_at > $1 AND e.state <> 'not_sent'
-                ) AS used
-            FROM account_download_events e
-            GROUP BY e.account_id
-        )
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE a.enabled) AS enabled,
-            count(*) FILTER (
-                WHERE a.osu_session IS NOT NULL AND octet_length(a.osu_session) > 0
-            ) AS with_session,
-            count(*) FILTER (
-                WHERE a.cooldown_until IS NOT NULL AND a.cooldown_until > now()
-            ) AS cooling_down,
-            count(*) FILTER (
-                WHERE a.enabled
-                  AND a.osu_session IS NOT NULL
-                  AND octet_length(a.osu_session) > 0
-                  AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())
-                  AND COALESCE(u.used, 0) >= a.daily_limit
-            ) AS exhausted,
-            COALESCE(sum(a.daily_limit) FILTER (
-                WHERE a.enabled
-                  AND a.osu_session IS NOT NULL
-                  AND octet_length(a.osu_session) > 0
-            ), 0)::bigint AS daily_capacity,
-            COALESCE(sum(u.used) FILTER (
-                WHERE a.enabled
-                  AND a.osu_session IS NOT NULL
-                  AND octet_length(a.osu_session) > 0
-            ), 0)::bigint AS used_24h,
-            GREATEST(
-                COALESCE(sum(a.daily_limit) FILTER (
-                    WHERE a.enabled
-                      AND a.osu_session IS NOT NULL
-                      AND octet_length(a.osu_session) > 0
-                ), 0) - COALESCE(sum(u.used) FILTER (
-                    WHERE a.enabled
-                      AND a.osu_session IS NOT NULL
-                      AND octet_length(a.osu_session) > 0
-                ), 0),
-                0
-            )::bigint AS remaining_24h
-        FROM download_accounts a
-        LEFT JOIN account_usage u ON u.account_id = a.id
-        "#,
-    )
-    .bind(cutoff)
-    .fetch_one(pool(state))
-    .await?;
-    Ok(row)
-}
-
-async fn load_download_totals(
-    state: &AppState,
-    cutoff: OffsetDateTime,
-) -> Result<DownloadTotals, WebError> {
-    let totals = sqlx::query_as::<_, DownloadTotals>(
-        r#"
-        SELECT
-            count(*) AS events_total,
-            count(*) FILTER (WHERE state = 'reserved') AS reserved,
-            count(*) FILTER (WHERE state = 'succeeded') AS succeeded,
-            count(*) FILTER (WHERE state = 'failed') AS failed,
-            count(*) FILTER (WHERE state = 'not_sent') AS not_sent,
-            count(*) FILTER (WHERE state = 'unknown') AS unknown,
-            COALESCE(sum(bytes) FILTER (WHERE state = 'succeeded'), 0)::bigint AS bytes_succeeded
-        FROM account_download_events
-        WHERE reserved_at > $1
-        "#,
-    )
-    .bind(cutoff)
-    .fetch_one(pool(state))
-    .await?;
-    Ok(totals)
-}
-
 async fn load_download_stats(
     state: &AppState,
     cutoff: OffsetDateTime,
 ) -> Result<DownloadStats, WebError> {
-    let (totals, accounts) = tokio::try_join!(
-        load_download_totals(state, cutoff),
-        load_account_overview(state, cutoff),
-    )?;
     let db = &state.jobs.mirror.db;
-    let next_available_at = db.next_download_at().await?;
+    let (totals, accounts, next_available_at, raw_ip_cooldown) = tokio::try_join!(
+        async {
+            overview_mapper::fetch_download_totals(&db.pool, cutoff)
+                .await
+                .map_err(WebError::from)
+        },
+        async {
+            overview_mapper::fetch_account_overview(&db.pool, cutoff)
+                .await
+                .map_err(WebError::from)
+        },
+        async { db.next_download_at().await.map_err(WebError::from) },
+        async {
+            db.service_cooldown_until("ip")
+                .await
+                .map_err(WebError::from)
+        },
+    )?;
     let now = OffsetDateTime::now_utc();
-    let ip_cooldown_until = match db.service_cooldown_until("ip").await? {
-        Some(until) if until > now => Some(until),
-        _ => None,
-    };
+    let ip_cooldown_until = raw_ip_cooldown.filter(|&until| until > now);
     Ok(DownloadStats {
         generated_at: OffsetDateTime::now_utc(),
         window_hours: DOWNLOAD_WINDOW_HOURS as u32,
@@ -665,93 +383,12 @@ async fn load_download_stats(
 }
 
 async fn load_storage_stats(state: &AppState) -> Result<StorageStats, WebError> {
-    let blobs = sqlx::query_as::<_, BlobStorageStats>(
-        r#"
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE status = 'pending') AS pending,
-            count(*) FILTER (WHERE status = 'present') AS present,
-            count(*) FILTER (WHERE status = 'deleting') AS deleting,
-            count(*) FILTER (WHERE status = 'deleted') AS deleted,
-            count(*) FILTER (WHERE status = 'error') AS error,
-            COALESCE(sum(size) FILTER (WHERE status = 'present'), 0)::bigint AS bytes_present,
-            COALESCE(sum(size) FILTER (WHERE status IN ('pending', 'error')), 0)::bigint
-                AS bytes_pending_or_error,
-            count(*) FILTER (
-                WHERE status = 'present' AND unreferenced_since IS NOT NULL
-            ) AS unreferenced,
-            COALESCE(sum(size) FILTER (
-                WHERE status = 'present' AND unreferenced_since IS NOT NULL
-            ), 0)::bigint AS bytes_unreferenced
-        FROM blobs
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
-    let managed = sqlx::query_as::<_, ManagedStorageStats>(
-        r#"
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE status = 'planned') AS planned,
-            count(*) FILTER (WHERE status = 'present') AS present,
-            count(*) FILTER (WHERE status = 'deleting') AS deleting,
-            count(*) FILTER (WHERE status = 'deleted') AS deleted,
-            count(*) FILTER (WHERE status = 'error') AS error,
-            count(*) FILTER (WHERE status IN ('planned', 'present', 'deleting')) AS active,
-            count(*) FILTER (
-                WHERE status IN ('planned', 'present', 'deleting')
-                  AND expires_at IS NOT NULL
-                  AND expires_at < now()
-            ) AS expired,
-            COALESCE(sum(size) FILTER (WHERE status = 'present'), 0)::bigint AS bytes_present,
-            COALESCE(sum(size) FILTER (
-                WHERE status IN ('planned', 'present', 'deleting')
-                  AND expires_at IS NOT NULL
-                  AND expires_at < now()
-            ), 0)::bigint AS bytes_expired,
-            count(*) FILTER (
-                WHERE status IN ('planned', 'present', 'deleting')
-                  AND expires_at IS NOT NULL
-                  AND expires_at < now()
-                  AND size IS NULL
-            ) AS unknown_size
-        FROM managed_files
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
-    let references = sqlx::query_as::<_, ReferenceStorageStats>(
-        r#"
-        SELECT
-            (SELECT count(*) FROM beatmapset_files) AS files,
-            (SELECT COALESCE(sum(size), 0)::bigint FROM beatmapset_files) AS file_bytes,
-            (SELECT count(*) FROM beatmaps WHERE active) AS beatmaps,
-            (
-                SELECT count(*) FROM blobs b
-                WHERE b.status = 'present'
-                  AND (
-                      EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)
-                      OR EXISTS (
-                          SELECT 1 FROM beatmaps m
-                          WHERE m.osu_blob_hash = b.hash AND m.active
-                      )
-                  )
-            ) AS referenced_blobs,
-            (
-                SELECT COALESCE(sum(b.size), 0)::bigint FROM blobs b
-                WHERE b.status = 'present'
-                  AND (
-                      EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)
-                      OR EXISTS (
-                          SELECT 1 FROM beatmaps m
-                          WHERE m.osu_blob_hash = b.hash AND m.active
-                      )
-                  )
-            ) AS referenced_blob_bytes
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
+    let pool = &state.jobs.mirror.db.pool;
+    let (blobs, managed, references) = tokio::try_join!(
+        overview_mapper::fetch_blob_storage_stats(pool),
+        overview_mapper::fetch_managed_storage_stats(pool),
+        overview_mapper::fetch_reference_storage_stats(pool),
+    )?;
     Ok(StorageStats {
         generated_at: OffsetDateTime::now_utc(),
         blobs,
@@ -764,48 +401,26 @@ async fn load_api_stats(state: &AppState) -> Result<ApiStats, WebError> {
     let config = &state.jobs.config.osu_api;
     let window_seconds = config.window_seconds;
     let cutoff = OffsetDateTime::now_utc() - TimeDuration::seconds(window_seconds as i64);
-    let events = sqlx::query_as::<_, ApiEventStats>(
-        r#"
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE state <> 'not_sent') AS counted,
-            count(*) FILTER (WHERE state = 'reserved') AS reserved,
-            count(*) FILTER (WHERE state = 'sent') AS sent,
-            count(*) FILTER (WHERE state = 'failed') AS failed,
-            count(*) FILTER (WHERE state = 'not_sent') AS not_sent,
-            count(*) FILTER (WHERE state = 'unknown') AS unknown,
-            count(*) FILTER (WHERE source = 'background') AS background,
-            count(*) FILTER (WHERE source = 'admin') AS admin
-        FROM api_request_events
-        WHERE reserved_at > $1
-        "#,
-    )
-    .bind(cutoff)
-    .fetch_one(pool(state))
-    .await?;
-    let queries = sqlx::query_as::<_, ApiQueryStats>(
-        r#"
-        SELECT
-            count(*) AS total,
-            count(*) FILTER (WHERE state = 'queued') AS queued,
-            count(*) FILTER (WHERE state = 'running') AS running,
-            count(*) FILTER (WHERE state = 'done') AS done,
-            count(*) FILTER (WHERE state = 'failed') AS failed,
-            count(*) FILTER (WHERE state = 'cancelled') AS cancelled,
-            count(*) FILTER (
-                WHERE known_missing_until IS NOT NULL AND known_missing_until > now()
-            ) AS known_missing
-        FROM api_queries
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
     let db = &state.jobs.mirror.db;
+    let (events, queries, raw_cooldown) = tokio::try_join!(
+        async {
+            overview_mapper::fetch_api_event_stats(&db.pool, cutoff)
+                .await
+                .map_err(WebError::from)
+        },
+        async {
+            overview_mapper::fetch_api_query_stats(&db.pool)
+                .await
+                .map_err(WebError::from)
+        },
+        async {
+            db.service_cooldown_until("api")
+                .await
+                .map_err(WebError::from)
+        },
+    )?;
     let now = OffsetDateTime::now_utc();
-    let cooldown_until = match db.service_cooldown_until("api").await? {
-        Some(until) if until > now => Some(until),
-        _ => None,
-    };
+    let cooldown_until = raw_cooldown.filter(|&until| until > now);
     let quota = i64::from(config.quota);
     Ok(ApiStats {
         generated_at: OffsetDateTime::now_utc(),
@@ -819,39 +434,6 @@ async fn load_api_stats(state: &AppState) -> Result<ApiStats, WebError> {
     })
 }
 
-async fn load_blob_info(state: &AppState, hash: &str) -> Result<Option<BlobInfo>, WebError> {
-    let row = sqlx::query_as::<_, BlobInfo>(
-        r#"
-        SELECT
-            b.hash,
-            b.size,
-            b.crc32,
-            b.status,
-            b.unreferenced_since,
-            b.deleted_at,
-            b.last_error,
-            b.created_at,
-            (
-                SELECT count(*) FROM beatmapset_files f WHERE f.blob_hash = b.hash
-            ) AS file_refs,
-            (
-                SELECT count(*) FROM beatmaps m
-                WHERE m.osu_blob_hash = b.hash AND m.active
-            ) AS beatmap_refs,
-            (
-                SELECT count(*) FROM job_blob_refs r
-                WHERE r.blob_hash = b.hash AND r.expires_at > now()
-            ) AS job_refs
-        FROM blobs b
-        WHERE b.hash = $1
-        "#,
-    )
-    .bind(hash)
-    .fetch_optional(pool(state))
-    .await?;
-    Ok(row)
-}
-
 async fn load_blob_reference_page(
     state: &AppState,
     hash: &str,
@@ -859,96 +441,58 @@ async fn load_blob_reference_page(
     cursor: Option<ReferenceCursor>,
     limit: u32,
 ) -> Result<Option<BlobReferencePage>, WebError> {
-    let exists =
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM blobs WHERE hash = $1)")
-            .bind(hash)
-            .fetch_one(pool(state))
-            .await?;
-    if !exists {
-        return Ok(None);
-    }
-
     let (id_cursor, job_cursor, ref_kind_cursor) = match (kind, cursor) {
         ("files" | "beatmaps", None) | ("jobs", None) => (None, None, None),
         ("files" | "beatmaps", Some(ReferenceCursor::Id(id))) => (Some(id), None, None),
         ("jobs", Some(ReferenceCursor::Job { job_id, ref_kind })) => {
             (None, Some(job_id), Some(ref_kind))
         }
-        _ => return Err(WebError::BadRequest("invalid cursor".into())),
-    };
-
-    let fetch = i64::from(limit) + 1;
-    let mut items: Vec<BlobReferenceItem> = match kind {
-        "files" => {
-            let rows = sqlx::query_as::<_, BlobFileReferenceRow>(
-                r#"
-                SELECT f.id, f.set_id, s.official_set_id, f.path, f.size, f.role
-                FROM beatmapset_files f
-                JOIN beatmapsets s ON s.id = f.set_id
-                WHERE f.blob_hash = $1
-                  AND ($2::bigint IS NULL OR f.id < $2)
-                ORDER BY f.id DESC
-                LIMIT $3
-                "#,
-            )
-            .bind(hash)
-            .bind(id_cursor)
-            .bind(fetch)
-            .fetch_all(pool(state))
-            .await?;
-            rows.into_iter().map(file_reference_item).collect()
-        }
-        "beatmaps" => {
-            let rows = sqlx::query_as::<_, BlobBeatmapReferenceRow>(
-                r#"
-                SELECT m.id, m.set_id, s.official_set_id, m.beatmap_id, m.difficulty, m.active
-                FROM beatmaps m
-                JOIN beatmapsets s ON s.id = m.set_id
-                WHERE m.osu_blob_hash = $1
-                  AND ($2::bigint IS NULL OR m.id < $2)
-                ORDER BY m.id DESC
-                LIMIT $3
-                "#,
-            )
-            .bind(hash)
-            .bind(id_cursor)
-            .bind(fetch)
-            .fetch_all(pool(state))
-            .await?;
-            rows.into_iter().map(beatmap_reference_item).collect()
-        }
-        "jobs" => {
-            let rows = sqlx::query_as::<_, BlobJobReferenceRow>(
-                r#"
-                SELECT
-                    r.job_id,
-                    r.kind AS ref_kind,
-                    j.kind AS job_kind,
-                    j.state AS job_state,
-                    r.expires_at,
-                    (r.expires_at > now()) AS blocking
-                FROM job_blob_refs r
-                LEFT JOIN jobs j ON j.id = r.job_id
-                WHERE r.blob_hash = $1
-                  AND (
-                      $2::bigint IS NULL
-                      OR r.job_id < $2
-                      OR (r.job_id = $2 AND r.kind < $3)
-                  )
-                ORDER BY r.job_id DESC, r.kind DESC
-                LIMIT $4
-                "#,
-            )
-            .bind(hash)
-            .bind(job_cursor)
-            .bind(ref_kind_cursor.as_deref())
-            .bind(fetch)
-            .fetch_all(pool(state))
-            .await?;
-            rows.into_iter().map(job_reference_item).collect()
+        ("files" | "beatmaps" | "jobs", _) => {
+            return Err(WebError::BadRequest("invalid cursor".into()));
         }
         _ => return Err(WebError::BadRequest("invalid kind".into())),
     };
+
+    let pool = &state.jobs.mirror.db.pool;
+    let fetch = i64::from(limit) + 1;
+    let exists_fut = async {
+        overview_mapper::blob_exists(pool, hash)
+            .await
+            .map_err(WebError::from)
+    };
+    let items_fut = async {
+        match kind {
+            "files" => {
+                let rows = overview_mapper::list_blob_file_references(pool, hash, id_cursor, fetch)
+                    .await?;
+                Ok::<Vec<BlobReferenceItem>, WebError>(
+                    rows.into_iter().map(file_reference_item).collect(),
+                )
+            }
+            "beatmaps" => {
+                let rows =
+                    overview_mapper::list_blob_beatmap_references(pool, hash, id_cursor, fetch)
+                        .await?;
+                Ok(rows.into_iter().map(beatmap_reference_item).collect())
+            }
+            "jobs" => {
+                let rows = overview_mapper::list_blob_job_references(
+                    pool,
+                    hash,
+                    job_cursor,
+                    ref_kind_cursor.as_deref(),
+                    fetch,
+                )
+                .await?;
+                Ok(rows.into_iter().map(job_reference_item).collect())
+            }
+            _ => unreachable!(),
+        }
+    };
+    let (exists, mut items) = tokio::try_join!(exists_fut, items_fut)?;
+    if !exists {
+        return Ok(None);
+    }
 
     let has_more = items.len() > limit as usize;
     if has_more {
@@ -1042,34 +586,12 @@ async fn load_managed_file(
     state: &AppState,
     id: i64,
 ) -> Result<Option<ManagedFileDetail>, WebError> {
-    let file = sqlx::query_as::<_, ManagedFileInfo>(
-        r#"
-        SELECT
-            id, rel_path, category, owner_job_id, status, size,
-            created_at, expires_at, deleted_at, last_error
-        FROM managed_files
-        WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(pool(state))
-    .await?;
-    let Some(file) = file else {
+    let pool = &state.jobs.mirror.db.pool;
+    let Some(file) = overview_mapper::find_managed_file(pool, id).await? else {
         return Ok(None);
     };
     let owner_job = match file.owner_job_id {
-        Some(job_id) => {
-            sqlx::query_as::<_, JobSummary>(
-                r#"
-                SELECT id, kind, state, created_at, started_at, finished_at
-                FROM jobs
-                WHERE id = $1
-                "#,
-            )
-            .bind(job_id)
-            .fetch_optional(pool(state))
-            .await?
-        }
+        Some(job_id) => overview_mapper::find_job_summary(pool, job_id).await?,
         None => None,
     };
     Ok(Some(ManagedFileDetail { file, owner_job }))
@@ -1086,13 +608,16 @@ async fn load_managed_file(
     ),
     security(("bearer" = []))
 )]
-pub async fn get_dashboard(State(state): State<AppState>) -> Result<Json<Dashboard>, WebError> {
+pub async fn get_dashboard(
+    State(state): State<AppState>,
+) -> Result<([(header::HeaderName, &'static str); 1], Bytes), WebError> {
     if let Some(cached) = cached_dashboard() {
-        return Ok(Json(cached));
+        return Ok(([(header::CONTENT_TYPE, "application/json")], cached));
     }
     let dashboard = build_dashboard(&state).await?;
-    store_dashboard(&dashboard);
-    Ok(Json(dashboard))
+    let payload = Bytes::from(serde_json::to_vec(&dashboard).map_err(|_| WebError::Internal)?);
+    store_dashboard(payload.clone());
+    Ok(([(header::CONTENT_TYPE, "application/json")], payload))
 }
 
 async fn build_dashboard(state: &AppState) -> Result<Dashboard, WebError> {
@@ -1203,39 +728,12 @@ pub async fn list_blobs(
         validate_blob_hash(cursor)?;
     }
     let limit = resolve_limit(query.limit)?;
-    let mut items = sqlx::query_as::<_, BlobInfo>(
-        r#"
-        SELECT
-            b.hash,
-            b.size,
-            b.crc32,
-            b.status,
-            b.unreferenced_since,
-            b.deleted_at,
-            b.last_error,
-            b.created_at,
-            (
-                SELECT count(*) FROM beatmapset_files f WHERE f.blob_hash = b.hash
-            ) AS file_refs,
-            (
-                SELECT count(*) FROM beatmaps m
-                WHERE m.osu_blob_hash = b.hash AND m.active
-            ) AS beatmap_refs,
-            (
-                SELECT count(*) FROM job_blob_refs r
-                WHERE r.blob_hash = b.hash AND r.expires_at > now()
-            ) AS job_refs
-        FROM blobs b
-        WHERE ($1::text IS NULL OR b.hash < $1)
-          AND ($2::text IS NULL OR b.status = $2)
-        ORDER BY b.hash DESC
-        LIMIT $3
-        "#,
+    let mut items = overview_mapper::list_blobs(
+        &state.jobs.mirror.db.pool,
+        query.cursor.as_deref(),
+        query.status.as_deref(),
+        i64::from(limit) + 1,
     )
-    .bind(query.cursor.as_deref())
-    .bind(query.status.as_deref())
-    .bind(i64::from(limit) + 1)
-    .fetch_all(pool(&state))
     .await?;
     let has_more = items.len() > limit as usize;
     if has_more {
@@ -1275,7 +773,7 @@ pub async fn get_blob(
     Path(hash): Path<String>,
 ) -> Result<Json<BlobInfo>, WebError> {
     validate_blob_hash(&hash)?;
-    let blob = load_blob_info(&state, &hash)
+    let blob = overview_mapper::find_blob_info(&state.jobs.mirror.db.pool, &hash)
         .await?
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     Ok(Json(blob))
@@ -1332,24 +830,13 @@ pub async fn list_managed_files(
     ensure_allowed(query.category.as_deref(), &MANAGED_CATEGORIES, "category")?;
     let cursor = resolve_id_cursor(query.cursor.as_deref())?;
     let limit = resolve_limit(query.limit)?;
-    let mut items = sqlx::query_as::<_, ManagedFileInfo>(
-        r#"
-        SELECT
-            id, rel_path, category, owner_job_id, status, size,
-            created_at, expires_at, deleted_at, last_error
-        FROM managed_files
-        WHERE ($1::bigint IS NULL OR id < $1)
-          AND ($2::text IS NULL OR status = $2)
-          AND ($3::text IS NULL OR category = $3)
-        ORDER BY id DESC
-        LIMIT $4
-        "#,
+    let mut items = overview_mapper::list_managed_files(
+        &state.jobs.mirror.db.pool,
+        cursor,
+        query.status.as_deref(),
+        query.category.as_deref(),
+        i64::from(limit) + 1,
     )
-    .bind(cursor)
-    .bind(query.status.as_deref())
-    .bind(query.category.as_deref())
-    .bind(i64::from(limit) + 1)
-    .fetch_all(pool(&state))
     .await?;
     let has_more = items.len() > limit as usize;
     if has_more {
@@ -1414,78 +901,11 @@ pub async fn preview_cleanup(
 async fn load_cleanup_preview(state: &AppState) -> Result<CleanupPreview, WebError> {
     let config = &state.jobs.config.cleanup;
     let cutoff = OffsetDateTime::now_utc() - TimeDuration::seconds(config.grace_seconds as i64);
-    let blobs = sqlx::query_as::<_, BlobCleanupPreview>(
-        r#"
-        WITH base AS (
-            SELECT
-                b.hash,
-                b.size,
-                (
-                    EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)
-                    OR EXISTS (
-                        SELECT 1 FROM beatmaps m
-                        WHERE m.osu_blob_hash = b.hash AND m.active
-                    )
-                ) AS current_ref,
-                EXISTS (
-                    SELECT 1 FROM job_blob_refs r
-                    WHERE r.blob_hash = b.hash AND r.expires_at > now()
-                ) AS job_ref
-            FROM blobs b
-            WHERE (
-                    b.status = 'present'
-                    AND b.unreferenced_since IS NOT NULL
-                    AND b.unreferenced_since < $1
-                )
-                OR (
-                    b.status IN ('pending', 'error')
-                    AND coalesce(b.unreferenced_since, b.created_at) < $1
-                )
-        )
-        SELECT
-            count(*) FILTER (WHERE NOT current_ref AND NOT job_ref) AS candidates,
-            COALESCE(sum(size) FILTER (
-                WHERE NOT current_ref AND NOT job_ref
-            ), 0)::bigint AS bytes,
-            count(*) FILTER (WHERE current_ref) AS blocked_current,
-            count(*) FILTER (WHERE NOT current_ref AND job_ref) AS blocked_job
-        FROM base
-        "#,
-    )
-    .bind(cutoff)
-    .fetch_one(pool(state))
-    .await?;
-    let managed = sqlx::query_as::<_, ManagedCleanupPreview>(
-        r#"
-        SELECT
-            count(*) AS candidates,
-            COALESCE(sum(f.size), 0)::bigint AS bytes,
-            count(*) FILTER (WHERE f.size IS NULL) AS unknown_size
-        FROM managed_files f
-        WHERE f.status IN ('planned', 'present', 'deleting')
-          AND f.expires_at IS NOT NULL
-          AND f.expires_at < now()
-          AND NOT EXISTS (
-              SELECT 1 FROM jobs j
-              WHERE j.id = f.owner_job_id
-                AND (
-                    j.state = 'queued'
-                    OR (j.state = 'running' AND j.lease_expires_at > now())
-                    OR (j.kind = 'import' AND j.state IN ('running', 'failed')
-                        AND f.category = 'staging' AND f.status = 'present'
-                        AND j.metadata->>'upload_path' = f.rel_path)
-                )
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM blobs b
-              WHERE f.rel_path LIKE 'blobs/%'
-                AND b.status <> 'deleted'
-                AND b.hash = reverse(split_part(reverse(f.rel_path), '/', 1))
-          )
-        "#,
-    )
-    .fetch_one(pool(state))
-    .await?;
+    let pool = &state.jobs.mirror.db.pool;
+    let (blobs, managed) = tokio::try_join!(
+        overview_mapper::fetch_blob_cleanup_preview(pool, cutoff),
+        overview_mapper::fetch_managed_cleanup_preview(pool),
+    )?;
     Ok(CleanupPreview {
         dry_run: true,
         generated_at: OffsetDateTime::now_utc(),
@@ -1497,57 +917,4 @@ async fn load_cleanup_preview(state: &AppState) -> Result<CleanupPreview, WebErr
         blobs,
         managed_files: managed,
     })
-}
-
-#[derive(sqlx::FromRow)]
-struct JobTotals {
-    total: i64,
-    queued: i64,
-    running: i64,
-    succeeded: i64,
-    failed: i64,
-    cancelled: i64,
-    oldest_queued_at: Option<OffsetDateTime>,
-    oldest_running_at: Option<OffsetDateTime>,
-}
-
-#[derive(sqlx::FromRow)]
-struct DownloadTotals {
-    events_total: i64,
-    reserved: i64,
-    succeeded: i64,
-    failed: i64,
-    not_sent: i64,
-    unknown: i64,
-    bytes_succeeded: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct BlobFileReferenceRow {
-    id: i64,
-    set_id: i64,
-    official_set_id: i64,
-    path: String,
-    size: i64,
-    role: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct BlobBeatmapReferenceRow {
-    id: i64,
-    set_id: i64,
-    official_set_id: i64,
-    beatmap_id: i64,
-    difficulty: String,
-    active: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct BlobJobReferenceRow {
-    job_id: i64,
-    ref_kind: String,
-    job_kind: Option<String>,
-    job_state: Option<String>,
-    expires_at: OffsetDateTime,
-    blocking: bool,
 }

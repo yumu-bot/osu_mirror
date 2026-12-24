@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rosu_v2::error::OsuError;
 use time::{Duration, OffsetDateTime};
@@ -9,6 +9,7 @@ use super::{Jobs, error::JobsError};
 use crate::{
     db::*,
     mirror::{model::UpstreamSnapshot, upstream},
+    osu_api::UserApiError,
 };
 
 const MAX_BATCH_BEATMAPS: usize = 50;
@@ -52,6 +53,7 @@ impl Jobs {
     }
 
     async fn api_loop_inner(&self, stop: CancellationToken) -> Result<(), JobsError> {
+        let mut next_backfill = tokio::time::Instant::now();
         loop {
             if stop.is_cancelled() {
                 return Ok(());
@@ -74,6 +76,18 @@ impl Jobs {
                 ))
                 .await?
             else {
+                if self.api.cache_idle() && tokio::time::Instant::now() >= next_backfill {
+                    let queued = sqlx::query(include_str!("../../db/backfill.sql"))
+                        .bind(self.config.osu_api.retry_seconds.max(1) as f64)
+                        .execute(&self.mirror.db.pool)
+                        .await
+                        .map_err(DbError::from)?;
+                    if queued.rows_affected() > 0 {
+                        continue;
+                    }
+                    next_backfill =
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+                }
                 tokio::select! {_ = stop.cancelled() => return Ok(()), _ = tokio::time::sleep(std::time::Duration::from_secs(self.config.scheduler.poll_seconds)) => {}}
                 continue;
             };
@@ -135,37 +149,43 @@ impl Jobs {
                 let mut batch = vec![(query, first_ids)];
                 let mut remaining = MAX_BATCH_BEATMAPS.saturating_sub(batch[0].1.len());
                 while remaining > 0 {
-                    let Some(extra) = self
+                    let extras = self
                         .mirror
                         .db
-                        .claim_batchable_api_query(lease, remaining as i32)
-                        .await?
-                    else {
+                        .claim_batchable_api_queries(lease, remaining as i32)
+                        .await?;
+                    if extras.is_empty() {
                         break;
-                    };
-                    if let Some(ids) = extract_batch_ids(&extra)
-                        && ids.len() <= remaining
-                    {
-                        remaining -= ids.len();
-                        batch.push((extra, ids));
-                    } else {
-                        let _ = self
-                            .mirror
-                            .db
-                            .requeue_api_query(
-                                extra.id,
-                                extra.fencing,
-                                OffsetDateTime::now_utc(),
-                                "batch size mismatch",
-                            )
-                            .await;
+                    }
+                    let mut mismatch = false;
+                    for extra in extras {
+                        if let Some(ids) = extract_batch_ids(&extra)
+                            && ids.len() <= remaining
+                        {
+                            remaining -= ids.len();
+                            batch.push((extra, ids));
+                        } else {
+                            let _ = self
+                                .mirror
+                                .db
+                                .requeue_api_query(
+                                    extra.id,
+                                    extra.fencing,
+                                    OffsetDateTime::now_utc(),
+                                    "batch size mismatch",
+                                )
+                                .await;
+                            mismatch = true;
+                        }
+                    }
+                    if mismatch {
                         break;
                     }
                 }
-                let all_ids: Vec<u32> = batch
-                    .iter()
-                    .flat_map(|(_, ids)| ids.iter().copied())
-                    .collect();
+                let mut all_ids = Vec::with_capacity(MAX_BATCH_BEATMAPS - remaining);
+                for (_, ids) in &batch {
+                    all_ids.extend_from_slice(ids);
+                }
                 let batch_sets = batch.len();
                 let batch_maps = all_ids.len();
                 let result = tokio::select! {
@@ -178,12 +198,8 @@ impl Jobs {
                     }
                     result = tokio::time::timeout(
                         std::time::Duration::from_secs(self.config.osu_api.timeout_seconds),
-                        self.api.beatmapsets(all_ids).instrument(tracing::debug_span!("api_batch_query", sets = batch_sets, beatmaps = batch_maps)),
-                    ) => match result {
-                        Ok(Ok(maps)) => Ok(maps),
-                        Ok(Err(err)) => Err(JobsError::Api(err)),
-                        Err(_) => Err(JobsError::Api(OsuError::RequestTimeout)),
-                    },
+                        self.api.beatmaps(&all_ids).instrument(tracing::debug_span!("api_batch_query", sets = batch_sets, beatmaps = batch_maps)),
+                    ) => result.unwrap_or(Err(UserApiError::Unavailable { retry_after: None })),
                 };
                 match result {
                     Ok(maps) => {
@@ -191,23 +207,62 @@ impl Jobs {
                             .db
                             .record_api_event(event_id, ApiEventState::Sent)
                             .await?;
-                        let mut grouped: HashMap<u32, Vec<&rosu_v2::model::beatmap::Beatmap>> =
-                            HashMap::new();
-                        for map in &maps {
-                            grouped.entry(map.mapset_id).or_default().push(map);
+                        let has_backfill = batch
+                            .iter()
+                            .any(|(q, _)| q.metadata.get("backfill").is_some());
+                        let has_normal = batch
+                            .iter()
+                            .any(|(q, _)| q.metadata.get("backfill").is_none());
+                        let returned_ids: HashSet<u32> = if has_backfill {
+                            maps.iter().map(|m| m.id).collect()
+                        } else {
+                            HashSet::new()
+                        };
+                        let mut grouped: HashMap<u32, Vec<_>> = if has_normal {
+                            HashMap::with_capacity(batch.len())
+                        } else {
+                            HashMap::new()
+                        };
+                        if has_normal {
+                            for map in &maps {
+                                grouped.entry(map.beatmapset_id).or_default().push(map);
+                            }
                         }
+                        let mut fin_ids = Vec::with_capacity(batch.len());
+                        let mut fin_fencings = Vec::with_capacity(batch.len());
+                        let mut fin_states = Vec::with_capacity(batch.len());
+                        let mut fin_summaries = Vec::with_capacity(batch.len());
                         for (q, ids) in &batch {
-                            let finish = match query_official_set_id(q) {
+                            if q.metadata.get("backfill").is_some() {
+                                let (state, summary) =
+                                    if ids.iter().all(|id| returned_ids.contains(id)) {
+                                        ("done", None)
+                                    } else {
+                                        ("failed", Some("incomplete metadata batch".to_owned()))
+                                    };
+                                fin_ids.push(q.id);
+                                fin_fencings.push(q.fencing);
+                                fin_states.push(state);
+                                fin_summaries.push(summary);
+                                continue;
+                            }
+                            let outcome = match query_official_set_id(q) {
                                 Some(set_id) => {
                                     match grouped.get(&set_id) {
                                         Some(set_maps) if set_maps.len() == ids.len() => {
                                             let fallback_updated = q
-                                            .metadata
-                                            .get("last_updated")
-                                            .and_then(|v| v.as_str())
-                                            .and_then(|s| OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
-                                            .map(|dt| dt.to_offset(time::UtcOffset::UTC))
-                                            .unwrap_or_else(OffsetDateTime::now_utc);
+                                                .metadata
+                                                .get("last_updated")
+                                                .and_then(|v| v.as_str())
+                                                .and_then(|s| {
+                                                    OffsetDateTime::parse(
+                                                        s,
+                                                        &time::format_description::well_known::Rfc3339,
+                                                    )
+                                                    .ok()
+                                                })
+                                                .map(|dt| dt.to_offset(time::UtcOffset::UTC))
+                                                .unwrap_or_else(OffsetDateTime::now_utc);
                                             let fallback_storyboard = q
                                                 .metadata
                                                 .get("storyboard")
@@ -226,12 +281,11 @@ impl Jobs {
                                                     )
                                                 })
                                             }) {
-                                                Ok(summary) => ApiQueryFinish::Done {
-                                                    summary: Some(summary),
-                                                },
-                                                Err(_) => ApiQueryFinish::Failed {
-                                                    error: "invalid batch snapshot".into(),
-                                                },
+                                                Ok(summary) => ("done", Some(summary)),
+                                                Err(_) => (
+                                                    "failed",
+                                                    Some("invalid batch snapshot".to_owned()),
+                                                ),
                                             }
                                         }
                                         _ => {
@@ -249,61 +303,65 @@ impl Jobs {
                                         }
                                     }
                                 }
-                                None => ApiQueryFinish::Failed {
-                                    error: "invalid set query".into(),
-                                },
+                                None => ("failed", Some("invalid set query".to_owned())),
                             };
-                            let _ = self
-                                .mirror
-                                .db
-                                .finish_api_query(q.id, q.fencing, finish)
-                                .await;
+                            fin_ids.push(q.id);
+                            fin_fencings.push(q.fencing);
+                            fin_states.push(outcome.0);
+                            fin_summaries.push(outcome.1);
                         }
+                        self.mirror
+                            .db
+                            .finish_api_queries_batch(
+                                &fin_ids,
+                                &fin_fencings,
+                                &fin_states,
+                                &fin_summaries,
+                            )
+                            .await?;
                     }
                     Err(error) => {
-                        let limited = matches!(
-                            &error,
-                            JobsError::Api(
-                                OsuError::ServiceUnavailable { .. } | OsuError::Parsing { .. }
-                            )
-                        ) || matches!(&error, JobsError::Api(OsuError::Response {status,..}) if status.as_u16() == 429 || status.as_u16() == 503);
+                        let retry_after = match error {
+                            UserApiError::RateLimited { retry_after } => Some(retry_after),
+                            UserApiError::Unavailable { retry_after } => retry_after,
+                            UserApiError::UserNotFound => None,
+                        };
                         tracing::warn!(
                             sets = batch_sets,
                             beatmaps = batch_maps,
-                            limited,
+                            limited = retry_after.is_some(),
                             "api batch query failed"
                         );
                         self.mirror
                             .db
                             .record_api_event(event_id, ApiEventState::Failed)
                             .await?;
-                        if limited {
+                        if let Some(wait) = retry_after {
                             self.mirror
                                 .db
                                 .upsert_service_cooldown(
                                     "api",
-                                    OffsetDateTime::now_utc()
-                                        + Duration::seconds(
-                                            self.config.osu_api.retry_seconds as i64,
-                                        ),
+                                    OffsetDateTime::now_utc() + wait,
                                     1,
                                     "upstream API unavailable",
                                 )
                                 .await?;
                         }
-                        for (q, _) in &batch {
-                            let _ = self
-                                .mirror
-                                .db
-                                .finish_api_query(
-                                    q.id,
-                                    q.fencing,
-                                    ApiQueryFinish::Failed {
-                                        error: "upstream API query failed".into(),
-                                    },
-                                )
-                                .await;
-                        }
+                        let fin_ids: Vec<i64> = batch.iter().map(|(q, _)| q.id).collect();
+                        let fin_fencings: Vec<i64> = batch.iter().map(|(q, _)| q.fencing).collect();
+                        let fin_states = vec!["failed"; batch.len()];
+                        let fin_summaries =
+                            vec![Some("upstream API query failed".to_owned()); batch.len()];
+                        let _ = self
+                            .mirror
+                            .db
+                            .finish_api_queries_batch(
+                                &fin_ids,
+                                &fin_fencings,
+                                &fin_states,
+                                &fin_summaries,
+                            )
+                            .await;
                     }
                 }
                 continue;
@@ -328,7 +386,7 @@ impl Jobs {
                             query.id,
                             query.fencing,
                             ApiQueryFinish::Done {
-                                summary: Some(value.to_string()),
+                                summary: Some(value),
                             },
                         )
                         .await?;
@@ -391,7 +449,7 @@ impl Jobs {
         }
     }
 
-    async fn execute_query(&self, query: &ApiQueryRow) -> Result<serde_json::Value, JobsError> {
+    async fn execute_query(&self, query: &ApiQueryRow) -> Result<String, JobsError> {
         match query.kind {
             ApiQueryKind::BeatmapResolve => {
                 let id = query
@@ -400,7 +458,7 @@ impl Jobs {
                     .filter(|id| *id > 0)
                     .ok_or_else(|| JobsError::Invalid("invalid beatmap query".into()))?;
                 let map = self.api.beatmap(id).await?;
-                Ok(serde_json::json!({"set_id":map.mapset_id}))
+                Ok(format!("{{\"set_id\":{}}}", map.mapset_id))
             }
             _ => {
                 let id = query
@@ -411,7 +469,10 @@ impl Jobs {
                     .filter(|id| *id > 0)
                     .ok_or_else(|| JobsError::Invalid("invalid set query".into()))?;
                 let set = self.api.beatmapset(id).await?;
-                Ok(serde_json::to_value(upstream::snapshot(&set)?)?)
+                if query.metadata.get("backfill").is_some() {
+                    return Ok("null".to_owned());
+                }
+                Ok(serde_json::to_string(&upstream::snapshot(&set)?)?)
             }
         }
     }
@@ -424,7 +485,9 @@ impl Jobs {
         admin: bool,
         stop: &CancellationToken,
     ) -> Result<serde_json::Value, JobsError> {
-        let id = self.find_or_enqueue_query(job, kind, suffix, admin).await?;
+        let id = self
+            .find_or_enqueue_query(job, kind, suffix, admin, None)
+            .await?;
         self.wait_for_query(id, stop).await
     }
 
@@ -434,6 +497,7 @@ impl Jobs {
         kind: ApiQueryKind,
         suffix: &str,
         admin: bool,
+        known_set: Option<&BeatmapsetRow>,
     ) -> Result<i64, JobsError> {
         let key = match kind {
             ApiQueryKind::BeatmapResolve => format!("resolve:{}", job.row.metadata["beatmap_id"]),
@@ -455,7 +519,8 @@ impl Jobs {
             && job.row.kind == JobKind::CheckUpdate
             && let Some(set_id) = job.row.beatmapset_id
         {
-            self.add_batch_metadata(set_id, &mut spec.metadata).await?;
+            self.add_batch_metadata(set_id, known_set, &mut spec.metadata)
+                .await?;
         }
 
         // claim 已把 attempts 加一, 首次执行时为 1, 之后的重试不再享受管理员额度豁免.
@@ -470,6 +535,7 @@ impl Jobs {
     async fn add_batch_metadata(
         &self,
         set_id: i64,
+        known_set: Option<&BeatmapsetRow>,
         metadata: &mut serde_json::Value,
     ) -> Result<(), JobsError> {
         let ids = self.mirror.db.list_active_beatmap_ids(set_id).await?;
@@ -481,8 +547,16 @@ impl Jobs {
         };
         obj.insert("beatmap_ids".into(), serde_json::json!(ids));
 
-        let Some(set) = self.mirror.db.get_set(set_id).await? else {
-            return Ok(());
+        let fetched;
+        let set = match known_set.filter(|row| row.id == set_id) {
+            Some(row) => row,
+            None => {
+                let Some(row) = self.mirror.db.get_set(set_id).await? else {
+                    return Ok(());
+                };
+                fetched = row;
+                &fetched
+            }
         };
         if let Some(updated) = set.last_updated {
             obj.insert(
@@ -500,11 +574,11 @@ impl Jobs {
         Ok(())
     }
 
-    async fn wait_for_query(
+    async fn wait_for_query<T: serde::de::DeserializeOwned>(
         &self,
         id: i64,
         stop: &CancellationToken,
-    ) -> Result<serde_json::Value, JobsError> {
+    ) -> Result<T, JobsError> {
         loop {
             let query = self
                 .mirror
@@ -529,26 +603,22 @@ impl Jobs {
     pub(super) async fn query_set(
         &self,
         job: &JobLease,
+        known_set: Option<&BeatmapsetRow>,
         suffix: &str,
         admin: bool,
         stop: &CancellationToken,
     ) -> Result<UpstreamSnapshot, JobsError> {
-        let value = self
-            .query_value(
-                job,
-                if suffix.starts_with("post:") {
-                    ApiQueryKind::ConsistencyCheck
-                } else if job.row.kind == JobKind::Import {
-                    ApiQueryKind::UploadValidate
-                } else {
-                    ApiQueryKind::SetLookup
-                },
-                suffix,
-                admin,
-                stop,
-            )
+        let kind = if suffix.starts_with("post:") {
+            ApiQueryKind::ConsistencyCheck
+        } else if job.row.kind == JobKind::Import {
+            ApiQueryKind::UploadValidate
+        } else {
+            ApiQueryKind::SetLookup
+        };
+        let id = self
+            .find_or_enqueue_query(job, kind, suffix, admin, known_set)
             .await?;
-        Ok(serde_json::from_value(value)?)
+        self.wait_for_query(id, stop).await
     }
 }
 
@@ -562,7 +632,7 @@ fn can_reuse_query(query: &ApiQueryRow) -> bool {
     }
 }
 
-fn query_result(query: &ApiQueryRow) -> Result<serde_json::Value, JobsError> {
+fn query_result<T: serde::de::DeserializeOwned>(query: &ApiQueryRow) -> Result<T, JobsError> {
     if query
         .known_missing_until
         .is_some_and(|until| until > OffsetDateTime::now_utc())

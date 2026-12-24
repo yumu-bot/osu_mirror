@@ -18,7 +18,8 @@ pub use model::{
 };
 pub use rate_limit::{RateLimitConfig, SourceLimiter};
 pub use sources::{
-    DownloadSource, OfficialSource, SimpleMirrorSource, SourceCapabilities, SourceContext,
+    DownloadSource, OfficialSource, OfficialTransportCache, SimpleMirrorSource, SourceCapabilities,
+    SourceContext,
 };
 pub use store::{
     BoxFuture, NoopStateStore, OfficialAccount, OfficialAccountStore, OfficialDownloadState,

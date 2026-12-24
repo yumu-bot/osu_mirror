@@ -97,29 +97,21 @@ pub struct AdminBeatmapsetInfo {
 }
 
 impl BeatmapsetInfo {
-    pub fn from_rows(set: &BeatmapsetRow, beatmaps: &[BeatmapRow]) -> Self {
+    pub fn from_rows(set: BeatmapsetRow, beatmaps: Vec<BeatmapRow>) -> Self {
+        let has_video = beatmaps.iter().any(|m| m.video_path.is_some());
         Self {
             id: set.official_set_id as u32,
-            title: set
-                .title_override
-                .clone()
-                .unwrap_or_else(|| set.title.clone()),
-            artist: set
-                .artist_override
-                .clone()
-                .unwrap_or_else(|| set.artist.clone()),
-            creator: set
-                .creator_override
-                .clone()
-                .unwrap_or_else(|| set.creator.clone()),
-            status: set.status.clone(),
+            title: set.title_override.unwrap_or(set.title),
+            artist: set.artist_override.unwrap_or(set.artist),
+            creator: set.creator_override.unwrap_or(set.creator),
+            status: set.status,
             last_updated: set.last_updated,
-            has_video: beatmaps.iter().any(|m| m.video_path.is_some()),
+            has_video,
             beatmaps: beatmaps
-                .iter()
+                .into_iter()
                 .map(|m| BeatmapInfo {
                     beatmap_id: m.beatmap_id as u32,
-                    difficulty: m.difficulty.clone(),
+                    difficulty: m.difficulty,
                     mode: m.mode,
                 })
                 .collect(),
@@ -128,18 +120,23 @@ impl BeatmapsetInfo {
 }
 
 impl AdminBeatmapsetInfo {
-    pub fn from_rows(set: &BeatmapsetRow, beatmaps: &[BeatmapRow]) -> Self {
+    pub fn from_rows(set: BeatmapsetRow, beatmaps: Vec<BeatmapRow>) -> Self {
+        let source = match set.source {
+            SetSource::Official => "official",
+            SetSource::Upload => "upload",
+        }
+        .into();
+        let ready = set.ready;
+        let incomplete = set.metadata["incomplete"] == true;
+        let checksum_failed = set.metadata["checksum_failed"].as_bool();
+        let update_enabled = set.update_enabled;
         Self {
             info: BeatmapsetInfo::from_rows(set, beatmaps),
-            source: match set.source {
-                SetSource::Official => "official",
-                SetSource::Upload => "upload",
-            }
-            .into(),
-            ready: set.ready,
-            incomplete: set.metadata["incomplete"] == true,
-            checksum_failed: set.metadata["checksum_failed"].as_bool(),
-            update_enabled: set.update_enabled,
+            source,
+            ready,
+            incomplete,
+            checksum_failed,
+            update_enabled,
         }
     }
 }
@@ -234,17 +231,18 @@ pub struct AccountInfo {
 }
 
 impl AccountInfo {
-    pub fn from_row(row: &AccountRow) -> Self {
+    pub fn from_row(row: AccountRow) -> Self {
+        let has_session = row.has_session();
         Self {
             id: row.id,
-            name: row.name.clone(),
-            has_session: row.has_session(),
+            name: row.name,
+            has_session,
             enabled: row.enabled,
             daily_limit: row.daily_limit,
             cooldown_until: row.cooldown_until,
             last_selected_at: row.last_selected_at,
             session_updated_at: row.session_updated_at,
-            last_error: row.last_error.clone(),
+            last_error: row.last_error,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }

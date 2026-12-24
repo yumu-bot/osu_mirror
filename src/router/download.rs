@@ -1,9 +1,6 @@
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use axum::{
@@ -46,20 +43,31 @@ impl DownloadSource {
         }
     }
 
-    async fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>, StorageError> {
+    async fn read(
+        &self,
+        offset: u64,
+        length: usize,
+        file: &mut Option<tokio::fs::File>,
+    ) -> Result<Vec<u8>, StorageError> {
         match self {
             Self::Archive(a) => a.read_range(offset, length).await,
-            Self::Resource(f) => read_file_range(&f.path, offset, length).await,
+            Self::Resource(f) => {
+                let handle = match file {
+                    Some(handle) => handle,
+                    None => {
+                        let mut opened = tokio::fs::File::open(&f.path).await?;
+                        if offset > 0 {
+                            opened.seek(std::io::SeekFrom::Start(offset)).await?;
+                        }
+                        file.insert(opened)
+                    }
+                };
+                let mut buf = vec![0; length];
+                handle.read_exact(&mut buf).await?;
+                Ok(buf)
+            }
         }
     }
-}
-
-async fn read_file_range(path: &Path, offset: u64, length: usize) -> Result<Vec<u8>, StorageError> {
-    let mut file = tokio::fs::File::open(path).await?;
-    file.seek(std::io::SeekFrom::Start(offset)).await?;
-    let mut buf = vec![0; length];
-    file.read_exact(&mut buf).await?;
-    Ok(buf)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,51 +174,40 @@ pub struct DownloadMeta<'a> {
 }
 
 fn content_disposition(filename: &str) -> String {
-    let safe: String = filename
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut end = safe.len().min(150);
-    while end > 0 && !safe.is_char_boundary(end) {
-        end -= 1;
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut safe = String::with_capacity(filename.len().min(150));
+    for c in filename.chars() {
+        let ch = if c.is_control() || matches!(c, '/' | '\\') {
+            '_'
+        } else {
+            c
+        };
+        if safe.len() + ch.len_utf8() > 150 {
+            break;
+        }
+        safe.push(ch);
     }
-    let capped = &safe[..end];
-    let ascii: String = capped
-        .chars()
-        .map(|c| if c.is_ascii() && c != '"' { c } else { '_' })
-        .collect();
-    let encoded: String = capped
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'&'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-            {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect();
-    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+    let mut out = String::with_capacity(48 + safe.len() * 4);
+    out.push_str("attachment; filename=\"");
+    for c in safe.chars() {
+        out.push(if c.is_ascii() && c != '"' { c } else { '_' });
+    }
+    out.push_str("\"; filename*=UTF-8''");
+    for b in safe.bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 pub struct ReadGuard {
@@ -329,6 +326,7 @@ struct StreamState {
     source: Arc<DownloadSource>,
     offset: u64,
     remaining: u64,
+    file: Option<tokio::fs::File>,
     guard: Option<ReadGuard>,
     shutdown: CancellationToken,
 }
@@ -344,6 +342,7 @@ fn stream_body(
         source,
         offset: start,
         remaining: len,
+        file: None,
         guard: Some(guard),
         shutdown,
     };
@@ -360,7 +359,11 @@ fn stream_body(
             return Some((Err(std::io::Error::other("download aborted")), state));
         }
         let chunk = state.remaining.min(MAX_CHUNK as u64) as usize;
-        match state.source.read(state.offset, chunk).await {
+        match state
+            .source
+            .read(state.offset, chunk, &mut state.file)
+            .await
+        {
             Ok(bytes) => {
                 state.offset += chunk as u64;
                 state.remaining -= chunk as u64;

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use rosu_v2::model::beatmap::{Beatmap, BeatmapsetExtended};
+use rosu_v2::model::beatmap::BeatmapsetExtended;
 use time::{Duration, OffsetDateTime};
 
 use super::{
@@ -8,6 +8,7 @@ use super::{
     model::{UpstreamBeatmap, UpstreamSnapshot},
 };
 use crate::config::SchedulerConfig;
+use crate::osu_api::BatchBeatmap;
 
 pub fn snapshot(set: &BeatmapsetExtended) -> Result<UpstreamSnapshot, MirrorError> {
     let maps = set
@@ -43,10 +44,10 @@ pub fn snapshot(set: &BeatmapsetExtended) -> Result<UpstreamSnapshot, MirrorErro
     })
 }
 
-/// 从批量 getBeatmaps 返回的 Beatmap 列表构造单个谱面集的快照.
-pub fn snapshot_from_beatmaps(
+/// 从批量查询结果构造单个谱面集的快照.
+pub(crate) fn snapshot_from_beatmaps(
     set_id: u32,
-    maps: &[&Beatmap],
+    maps: &[&BatchBeatmap],
     fallback_last_updated: OffsetDateTime,
     fallback_storyboard: bool,
 ) -> Result<UpstreamSnapshot, MirrorError> {
@@ -57,15 +58,15 @@ pub fn snapshot_from_beatmaps(
     }
     let mapset = maps
         .iter()
-        .find_map(|map| map.mapset.as_deref())
+        .find_map(|map| map.beatmapset.as_ref())
         .ok_or_else(|| MirrorError::Invalid("upstream beatmapset missing".into()))?;
-    if mapset.mapset_id != set_id {
+    if mapset.id != set_id {
         return Err(MirrorError::Invalid("upstream set id mismatch".into()));
     }
     let mut beatmaps: Vec<_> = maps
         .iter()
         .map(|map| UpstreamBeatmap {
-            id: map.map_id,
+            id: map.id,
             checksum: map.checksum.clone(),
         })
         .collect();
@@ -74,14 +75,14 @@ pub fn snapshot_from_beatmaps(
         return Err(MirrorError::Invalid("duplicate upstream beatmap".into()));
     }
     Ok(UpstreamSnapshot {
-        set_id: mapset.mapset_id,
+        set_id: mapset.id,
         title: mapset.title.clone(),
         artist: mapset.artist.clone(),
-        creator: mapset.creator_name.to_string(),
-        status: format!("{:?}", mapset.status).to_ascii_lowercase(),
-        last_updated: fallback_last_updated,
+        creator: mapset.creator.clone(),
+        status: mapset.status.clone(),
+        last_updated: mapset.last_updated.unwrap_or(fallback_last_updated),
         video: mapset.video,
-        storyboard: fallback_storyboard,
+        storyboard: mapset.storyboard.unwrap_or(fallback_storyboard),
         beatmaps,
     })
 }

@@ -131,9 +131,8 @@ impl Jobs {
         );
         let execution = self.execute_job(job, &local_stop).instrument(span);
         tokio::pin!(execution);
-        let mut heartbeat = tokio::time::interval(StdDuration::from_secs(
-            (self.config.scheduler.lease_seconds / 3).max(1),
-        ));
+        let period = StdDuration::from_secs((self.config.scheduler.lease_seconds / 3).max(1));
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         // biased: 任务已完成时优先结算, 避免停机与完成同时就绪时把已发布结果重新入队.
 
         let result = loop {
@@ -610,7 +609,9 @@ impl Jobs {
         // 管理员豁免只作用于本次检查的首次尝试, 重试按普通后台请求计数.
         let admin_exempt =
             payload.admin && job.row.kind == JobKind::CheckUpdate && job.row.attempts <= 1;
-        let upstream = self.query_set(job, &suffix, admin_exempt, stop).await?;
+        let upstream = self
+            .query_set(job, Some(&set), &suffix, admin_exempt, stop)
+            .await?;
         if upstream.set_id != official_id {
             return Err(JobsError::Invalid("upstream returned different set".into()));
         }
@@ -674,10 +675,7 @@ impl Jobs {
             .storage
             .import_package(&self.mirror.db, job.token, package, official_id, retention)
             .await?;
-        let generation = self
-            .mirror
-            .publish_upload(job.token, set, &imported)
-            .await?;
+        let generation = self.mirror.publish_upload(job.token, set, imported).await?;
         tracing::info!(generation, "upload set published");
 
         Ok(serde_json::json!({"generation":generation}))
@@ -759,7 +757,13 @@ impl Jobs {
             .await;
         let imported = imported?;
         let after = self
-            .query_set(job, &format!("post:{}", job.row.attempts), false, stop)
+            .query_set(
+                job,
+                Some(set),
+                &format!("post:{}", job.row.attempts),
+                false,
+                stop,
+            )
             .await?;
         if upstream::content_changed(upstream, &after) {
             return Err(JobsError::Invalid(
@@ -771,7 +775,7 @@ impl Jobs {
             .publish(
                 job.token,
                 set,
-                &imported,
+                imported,
                 &after,
                 SetSource::Official,
                 &self.config.scheduler,
@@ -822,19 +826,21 @@ impl Jobs {
             set.official_set_id,
             job.token,
         ));
-        let official = Arc::new(OfficialSource::new(
+        let official = Arc::new(OfficialSource::with_transport_cache(
             accounts,
             DownloaderConfig {
-                max_concurrent_files: 1,
+                max_concurrent_files: self.config.downloader.concurrency.max(1),
                 requests_per_file: self.config.downloader.requests_per_file,
                 wait_timeout: None,
                 download_timeout: Some(StdDuration::from_secs(
                     self.config.downloader.timeout_seconds,
                 )),
             },
+            self.official_transports.clone(),
         ));
         let manager = DownloadManager::builder()
             .with_official(official, SourcePolicy::default())
+            .with_transport(self.shared_transport()?)
             .build()
             .map_err(|_| JobsError::Invalid("downloader initialization failed".into()))?;
         let mut request = BeatmapDownloadRequest::new(set.official_set_id as u64, path.clone());

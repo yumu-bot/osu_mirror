@@ -1,16 +1,99 @@
+use std::{collections::HashMap, sync::Mutex};
+
 use super::*;
 use crate::http_client::{
     DownloadError, DownloaderConfig, OfficialAccountStore, OfficialDownloadState, OsuCookie,
     model::DownloadRequest,
 };
 
+struct CachedAccountTransport {
+    session_rev: i64,
+    cookie: Arc<OsuCookie>,
+    transport: HttpTransport,
+}
+
+#[derive(Default)]
+pub struct OfficialTransportCache {
+    entries: Mutex<HashMap<i64, CachedAccountTransport>>,
+}
+
+impl OfficialTransportCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get_or_build(
+        &self,
+        account_id: i64,
+        session_rev: i64,
+        parsed_cookie: OsuCookie,
+        config: &DownloaderConfig,
+    ) -> Result<(Arc<OsuCookie>, HttpTransport), DownloadError> {
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = entries.get_mut(&account_id) {
+                if entry.session_rev != session_rev {
+                    entry.cookie.replace_from(parsed_cookie);
+                    entry.session_rev = session_rev;
+                }
+                return Ok((entry.cookie.clone(), entry.transport.clone()));
+            }
+        }
+
+        let cookie = Arc::new(parsed_cookie);
+        let transport = HttpTransport::with_cookie_store(config.clone(), cookie.clone())?;
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        match entries.entry(account_id) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let entry = slot.insert(CachedAccountTransport {
+                    session_rev,
+                    cookie,
+                    transport,
+                });
+                Ok((entry.cookie.clone(), entry.transport.clone()))
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if slot.get().session_rev < session_rev {
+                    *slot.get_mut() = CachedAccountTransport {
+                        session_rev,
+                        cookie,
+                        transport,
+                    };
+                }
+                let entry = slot.get();
+                Ok((entry.cookie.clone(), entry.transport.clone()))
+            }
+        }
+    }
+
+    fn evict(&self, account_id: i64) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&account_id);
+    }
+}
+
 pub struct OfficialSource {
     accounts: Arc<dyn OfficialAccountStore>,
     config: DownloaderConfig,
+    transports: Arc<OfficialTransportCache>,
 }
 impl OfficialSource {
     pub fn new(accounts: Arc<dyn OfficialAccountStore>, config: DownloaderConfig) -> Self {
-        Self { accounts, config }
+        Self::with_transport_cache(accounts, config, Arc::new(OfficialTransportCache::new()))
+    }
+
+    pub fn with_transport_cache(
+        accounts: Arc<dyn OfficialAccountStore>,
+        config: DownloaderConfig,
+        transports: Arc<OfficialTransportCache>,
+    ) -> Self {
+        Self {
+            accounts,
+            config,
+            transports,
+        }
     }
 }
 impl DownloadSource for OfficialSource {
@@ -36,9 +119,10 @@ impl DownloadSource for OfficialSource {
                 .await
                 .map_err(|e| failure(self.id(), e.into()))?
                 .ok_or_else(|| failure(self.id(), DownloadError::SourceOverloaded))?;
-            let cookie = match OsuCookie::from_stored(&account.session) {
-                Ok(cookie) if cookie.has_session() => Arc::new(cookie),
+            let parsed_cookie = match OsuCookie::from_stored(&account.session) {
+                Ok(cookie) if cookie.has_session() => cookie,
                 _ => {
+                    self.transports.evict(account.account_id);
                     self.accounts
                         .finish_download(&account, OfficialDownloadState::NotSent, None)
                         .await
@@ -50,17 +134,21 @@ impl DownloadSource for OfficialSource {
                     return Err(failure(self.id(), DownloadError::SourceOverloaded));
                 }
             };
-            let transport =
-                match HttpTransport::with_cookie_store(self.config.clone(), cookie.clone()) {
-                    Ok(transport) => transport,
-                    Err(error) => {
-                        let _ = self
-                            .accounts
-                            .finish_download(&account, OfficialDownloadState::NotSent, None)
-                            .await;
-                        return Err(failure(self.id(), error));
-                    }
-                };
+            let (cookie, transport) = match self.transports.get_or_build(
+                account.account_id,
+                account.session_rev,
+                parsed_cookie,
+                &self.config,
+            ) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = self
+                        .accounts
+                        .finish_download(&account, OfficialDownloadState::NotSent, None)
+                        .await;
+                    return Err(failure(self.id(), error));
+                }
+            };
             let url = format!(
                 "https://osu.ppy.sh/beatmapsets/{}/download{}",
                 req.beatmapset_id,
@@ -104,6 +192,7 @@ impl DownloadSource for OfficialSource {
                             )
                             .await
                             .map_err(|e| failure(self.id(), e.into()))?;
+                        self.transports.evict(account.account_id);
                         self.accounts
                             .invalidate_session(&account, "login_page")
                             .await

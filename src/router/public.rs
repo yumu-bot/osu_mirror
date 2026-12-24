@@ -12,6 +12,7 @@ use time::{Duration as LeaseDuration, OffsetDateTime};
 use crate::{
     db::{ApiQueryState, BeatmapsetRow, DbError, JobKind, JobRow, JobState},
     jobs::Jobs,
+    mapper::public as public_mapper,
     mirror::{CacheAccess, error::MirrorError, model::ResourceKind},
     storage::archive::Archive,
 };
@@ -51,7 +52,7 @@ pub async fn get_beatmapset(
         Err(err) => return Err(err.into()),
     };
     let beatmaps = mirror.db.set_beatmaps(row.id).await?;
-    Ok(Json(BeatmapsetInfo::from_rows(&row, &beatmaps)))
+    Ok(Json(BeatmapsetInfo::from_rows(row, beatmaps)))
 }
 
 /// 按谱面集 ID 下载 .osz 文件, 可选择是否包含视频.
@@ -205,8 +206,16 @@ pub async fn create_pack(
     if ids.windows(2).any(|w| w[0] == w[1]) {
         return Err(WebError::BadRequest("duplicate pack member".into()));
     }
+    let ready = public_mapper::ready_official_set_ids(&mirror.db.pool, &ids).await?;
     let mut missing = Vec::new();
     for &id in &ids {
+        if ready.contains(&id) {
+            continue;
+        }
+        if access == CacheAccess::ReadOnly {
+            missing.push(id);
+            continue;
+        }
         match mirror.request_set(id, access).await {
             Ok(_) => {}
             Err(MirrorError::Unavailable) => missing.push(id),
@@ -234,7 +243,7 @@ pub async fn create_pack(
         .insert(
             id.clone(),
             PackEntry {
-                ids: ids.clone(),
+                ids: Arc::from(ids.as_slice()),
                 video,
                 created: std::time::Instant::now(),
             },
@@ -544,10 +553,12 @@ pub async fn health_live() -> Json<HealthStatus> {
     )
 )]
 pub async fn health_ready(State(state): State<AppState>) -> (StatusCode, Json<HealthStatus>) {
-    let database = state.jobs.mirror.db.queued_job_count().await.is_ok();
-    let storage = tokio::fs::metadata(state.jobs.mirror.storage.root())
-        .await
-        .is_ok_and(|m| m.is_dir());
+    let (db_res, storage_res) = tokio::join!(
+        state.jobs.mirror.db.queued_job_count(),
+        tokio::fs::metadata(state.jobs.mirror.storage.root()),
+    );
+    let database = db_res.is_ok();
+    let storage = storage_res.is_ok_and(|m| m.is_dir());
     let ok = database && storage;
     (
         if ok {
@@ -712,16 +723,14 @@ fn set_filename(set: &BeatmapsetRow) -> String {
 }
 
 fn resource_content_type(name: &str) -> &'static str {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "osu" | "osb" => "text/plain; charset=utf-8",
-        _ => mime_guess::from_path(name)
-            .first_raw()
-            .unwrap_or("application/octet-stream"),
+    if let Some((_, ext)) = name.rsplit_once('.')
+        && (ext.eq_ignore_ascii_case("osu") || ext.eq_ignore_ascii_case("osb"))
+    {
+        return "text/plain; charset=utf-8";
     }
+    mime_guess::from_path(name)
+        .first_raw()
+        .unwrap_or("application/octet-stream")
 }
 
 fn pack_id(ids: &[u32], video: bool) -> String {
@@ -860,18 +869,18 @@ async fn classify_beatmap_unavailable(
 }
 
 async fn missing_members(jobs: &Jobs, ids: &[u32]) -> Result<Option<WebError>, DbError> {
-    let mut missing = Vec::new();
-    let mut first = None;
-    for &id in ids {
-        if let Some(found) = set_missing(jobs, id).await? {
-            if first.is_none() {
-                first = Some(found);
-            }
-            missing.push(id);
-        }
-    }
-    let Some((reason, job_id)) = first else {
+    let ready = public_mapper::ready_official_set_ids(&jobs.mirror.db.pool, ids).await?;
+    let missing: Vec<u32> = ids
+        .iter()
+        .copied()
+        .filter(|id| !ready.contains(id))
+        .collect();
+    let Some(&first_id) = missing.first() else {
         return Ok(None);
+    };
+    let (reason, job_id) = match set_missing(jobs, first_id).await? {
+        Some(found) => found,
+        None => (MissingReason::Missing, None),
     };
     Ok(Some(WebError::NotFound {
         reason,

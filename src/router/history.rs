@@ -9,12 +9,20 @@ use time::{Duration, OffsetDateTime};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
+use crate::{
+    db::{JobKind, JobState},
+    entity::history::{AdminEventRow, CleanupHistoryRow, JobHistoryRow, ManagedFileRow},
+    mapper::history::{
+        self as history_mapper, AdminEventFilter, CleanupHistoryFilter, JobBatchFilter,
+        JobFileFilter, JobHistoryFilter, RetryJobTxOutcome, RetryJobTxParams,
+    },
+};
+
 use super::{
     AppState,
     error::WebError,
     model::{CleanupReport, ErrorBody, MissingReason, job_state_str},
 };
-use crate::db::{JobKind, JobState};
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
@@ -31,147 +39,6 @@ const JOB_KINDS: &[&str] = &[
 const JOB_STATES: &[&str] = &["queued", "running", "succeeded", "failed", "cancelled"];
 const FILE_CATEGORIES: &[&str] = &["staging", "download", "extract", "orphan", "other"];
 const FILE_STATUSES: &[&str] = &["planned", "present", "deleting", "deleted", "error"];
-
-const ADMIN_EVENTS_SQL: &str = r#"
-SELECT e.id, e.action, e.object_type, e.object_id, e.result, e.detail, e.at
-FROM admin_events e
-WHERE ($1::bigint IS NULL OR e.id < $1)
-  AND ($2::text IS NULL OR e.action = $2)
-  AND ($3::text IS NULL OR e.object_type = $3)
-  AND ($4::bigint IS NULL OR e.object_id = $4)
-  AND ($5::text IS NULL OR e.result = $5)
-  AND ($6::timestamptz IS NULL OR e.at >= $6)
-  AND ($7::timestamptz IS NULL OR e.at < $7)
-  AND ($8::bigint IS NULL OR (
-        e.object_type = 'beatmapset'
-        AND (
-            ((e.action = 'upload' OR e.result = 'failed') AND e.object_id = $8)
-            OR (e.action <> 'upload' AND e.result <> 'failed'
-                AND e.object_id = (
-                    SELECT b.id FROM beatmapsets b WHERE b.official_set_id = $8
-                ))
-        )
-      ))
-ORDER BY e.id DESC
-LIMIT $9
-"#;
-
-const ADMIN_EVENT_DETAIL_SQL: &str = r#"
-SELECT id, action, object_type, object_id, result, detail, at
-FROM admin_events
-WHERE id = $1
-"#;
-
-const JOBS_SELECT: &str = r#"
-SELECT j.id, j.kind::text AS kind, j.dedup_key, j.beatmapset_id, b.official_set_id,
-       j.state::text AS state, j.priority, j.run_after, j.attempts, j.lease_owner,
-       j.lease_expires_at, j.fencing, j.cancel_requested, j.error_summary,
-       NULL::jsonb AS metadata, j.created_at, j.started_at, j.finished_at
-"#;
-
-const JOBS_FILTER: &str = r#"
-FROM jobs j
-LEFT JOIN beatmapsets b ON b.id = j.beatmapset_id
-WHERE ($1::bigint IS NULL OR j.id < $1)
-  AND ($2::text IS NULL OR j.kind = $2)
-  AND ($3::text IS NULL OR j.state = $3)
-  AND ($4::bigint IS NULL OR b.official_set_id = $4)
-  AND ($5::timestamptz IS NULL OR j.created_at >= $5)
-  AND ($6::timestamptz IS NULL OR j.created_at < $6)
-"#;
-
-const JOB_DETAIL_SQL: &str = r#"
-SELECT j.id, j.kind::text AS kind, j.dedup_key, j.beatmapset_id, b.official_set_id,
-       j.state::text AS state, j.priority, j.run_after, j.attempts, j.lease_owner,
-       j.lease_expires_at, j.fencing, j.cancel_requested, j.error_summary, j.metadata,
-       j.created_at, j.started_at, j.finished_at
-FROM jobs j
-LEFT JOIN beatmapsets b ON b.id = j.beatmapset_id
-WHERE j.id = $1
-"#;
-
-const JOB_FILES_SQL: &str = r#"
-SELECT id, rel_path, category::text AS category, owner_job_id, status::text AS status,
-       size, created_at, expires_at, deleted_at, last_error
-FROM managed_files
-WHERE owner_job_id = $1
-  AND ($2::bigint IS NULL OR id < $2)
-  AND ($3::text IS NULL OR category = $3)
-  AND ($4::text IS NULL OR status = $4)
-ORDER BY id DESC
-LIMIT $5
-"#;
-
-const CLEANUP_HISTORY_SQL: &str = r#"
-SELECT j.id, j.state::text AS state, j.error_summary, j.created_at, j.started_at,
-       j.finished_at, j.metadata -> 'cleanup_report' AS report
-FROM jobs j
-WHERE j.kind = 'cleanup'
-  AND ($1::bigint IS NULL OR j.id < $1)
-  AND ($2::text IS NULL OR j.state = $2)
-  AND ($3::timestamptz IS NULL OR j.created_at >= $3)
-  AND ($4::timestamptz IS NULL OR j.created_at < $4)
-ORDER BY j.id DESC
-LIMIT $5
-"#;
-
-#[derive(Debug, sqlx::FromRow)]
-struct AdminEventRow {
-    id: i64,
-    action: String,
-    object_type: String,
-    object_id: Option<i64>,
-    result: String,
-    detail: Option<String>,
-    at: OffsetDateTime,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct JobHistoryRow {
-    id: i64,
-    kind: String,
-    dedup_key: String,
-    beatmapset_id: Option<i64>,
-    official_set_id: Option<i64>,
-    state: String,
-    priority: i16,
-    run_after: OffsetDateTime,
-    attempts: i32,
-    lease_owner: Option<String>,
-    lease_expires_at: Option<OffsetDateTime>,
-    fencing: i64,
-    cancel_requested: bool,
-    error_summary: Option<String>,
-    metadata: Option<JsonValue>,
-    created_at: OffsetDateTime,
-    started_at: Option<OffsetDateTime>,
-    finished_at: Option<OffsetDateTime>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct ManagedFileRow {
-    id: i64,
-    rel_path: String,
-    category: String,
-    owner_job_id: Option<i64>,
-    status: String,
-    size: Option<i64>,
-    created_at: OffsetDateTime,
-    expires_at: Option<OffsetDateTime>,
-    deleted_at: Option<OffsetDateTime>,
-    last_error: Option<String>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct CleanupHistoryRow {
-    id: i64,
-    state: String,
-    error_summary: Option<String>,
-    created_at: OffsetDateTime,
-    started_at: Option<OffsetDateTime>,
-    finished_at: Option<OffsetDateTime>,
-    report: Option<JsonValue>,
-}
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HistoryPagination {
@@ -445,18 +312,18 @@ pub async fn list_admin_events(
 ) -> Result<Json<AdminEventPage>, WebError> {
     validate_range(query.from, query.to)?;
     let (limit, fetch) = page_params(query.limit)?;
-    let rows = sqlx::query_as::<_, AdminEventRow>(ADMIN_EVENTS_SQL)
-        .bind(query.cursor)
-        .bind(query.action.as_deref())
-        .bind(query.object_type.as_deref())
-        .bind(query.object_id)
-        .bind(query.result.as_deref())
-        .bind(query.from)
-        .bind(query.to)
-        .bind(query.set_id.map(|id| id as i64))
-        .bind(fetch)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = AdminEventFilter {
+        cursor: query.cursor,
+        action: query.action.as_deref(),
+        object_type: query.object_type.as_deref(),
+        object_id: query.object_id,
+        result: query.result.as_deref(),
+        from: query.from,
+        to: query.to,
+        set_id: query.set_id.map(i64::from),
+    };
+    let rows =
+        history_mapper::list_admin_events(&state.jobs.mirror.db.pool, &filter, fetch).await?;
     let (rows, pagination) = into_page(rows, limit, |row| row.id);
     Ok(Json(AdminEventPage {
         items: rows.into_iter().map(AdminEventItem::from).collect(),
@@ -481,9 +348,7 @@ pub async fn get_admin_event(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<AdminEventItem>, WebError> {
-    let row = sqlx::query_as::<_, AdminEventRow>(ADMIN_EVENT_DETAIL_SQL)
-        .bind(id)
-        .fetch_optional(&state.jobs.mirror.db.pool)
+    let row = history_mapper::find_admin_event(&state.jobs.mirror.db.pool, id)
         .await?
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     Ok(Json(AdminEventItem::from(row)))
@@ -510,17 +375,15 @@ pub async fn list_jobs(
     validate_choice("state", query.state.as_deref(), JOB_STATES)?;
     validate_range(query.from, query.to)?;
     let (limit, fetch) = page_params(query.limit)?;
-    let sql = format!("{JOBS_SELECT} {JOBS_FILTER} ORDER BY j.id DESC LIMIT $7");
-    let rows = sqlx::query_as::<_, JobHistoryRow>(&sql)
-        .bind(query.cursor)
-        .bind(query.kind.as_deref())
-        .bind(query.state.as_deref())
-        .bind(query.set_id.map(|id| id as i64))
-        .bind(query.from)
-        .bind(query.to)
-        .bind(fetch)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = JobHistoryFilter {
+        cursor: query.cursor,
+        kind: query.kind.as_deref(),
+        state: query.state.as_deref(),
+        set_id: query.set_id.map(i64::from),
+        from: query.from,
+        to: query.to,
+    };
+    let rows = history_mapper::list_jobs(&state.jobs.mirror.db.pool, &filter, fetch).await?;
     let (rows, pagination) = into_page(rows, limit, |row| row.id);
     Ok(Json(JobHistoryPage {
         items: rows.into_iter().map(JobHistoryItem::from).collect(),
@@ -546,13 +409,12 @@ pub async fn get_job(
     Path(id): Path<i64>,
 ) -> Result<Json<JobHistoryDetail>, WebError> {
     let pool = &state.jobs.mirror.db.pool;
-    let mut row = sqlx::query_as::<_, JobHistoryRow>(JOB_DETAIL_SQL)
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
+    let (row, managed_files) = tokio::try_join!(
+        history_mapper::find_job_detail(pool, id),
+        history_mapper::list_job_files_recent(pool, id, DETAIL_FILES_LIMIT),
+    )?;
+    let mut row = row.ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     let metadata = row.metadata.take().unwrap_or(JsonValue::Null);
-    let managed_files = fetch_job_files(pool, id, DETAIL_FILES_LIMIT).await?;
     Ok(Json(JobHistoryDetail {
         job: JobHistoryItem::from(row),
         metadata,
@@ -589,21 +451,18 @@ pub async fn list_job_files(
     validate_choice("status", query.status.as_deref(), FILE_STATUSES)?;
     let (limit, fetch) = page_params(query.limit)?;
     let pool = &state.jobs.mirror.db.pool;
-    let exists = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1)")
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
+    let filter = JobFileFilter {
+        cursor: query.cursor,
+        category: query.category.as_deref(),
+        status: query.status.as_deref(),
+    };
+    let (exists, rows) = tokio::try_join!(
+        history_mapper::job_exists(pool, id),
+        history_mapper::list_job_files(pool, id, &filter, fetch),
+    )?;
     if !exists {
         return Err(WebError::not_found(MissingReason::Missing));
     }
-    let rows = sqlx::query_as::<_, ManagedFileRow>(JOB_FILES_SQL)
-        .bind(id)
-        .bind(query.cursor)
-        .bind(query.category.as_deref())
-        .bind(query.status.as_deref())
-        .bind(fetch)
-        .fetch_all(pool)
-        .await?;
     let (rows, pagination) = into_page(rows, limit, |row| row.id);
     Ok(Json(HistoryManagedFilePage {
         items: rows.into_iter().map(HistoryManagedFileItem::from).collect(),
@@ -712,128 +571,44 @@ async fn enqueue_retry(
         ));
     }
 
-    let mut tx = db.pool.begin().await?;
-    let locked = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    match locked.as_deref() {
-        Some("failed") => {}
-        Some("cancelled") if !batch => {}
-        Some(_) => {
-            tx.rollback().await?;
+    let upload_expires_at = upload_path.as_ref().map(|_| {
+        OffsetDateTime::now_utc()
+            + Duration::seconds(state.jobs.config.cleanup.staging_seconds as i64)
+    });
+    let params = RetryJobTxParams {
+        source_job_id: id,
+        kind: job.kind,
+        dedup_key: &job.dedup_key,
+        beatmapset_id: job.beatmapset_id,
+        priority: job.priority,
+        retry_metadata: &retry_metadata,
+        upload_path: upload_path.as_deref(),
+        upload_expires_at,
+        batch,
+    };
+    let new_id = match history_mapper::retry_job_tx(&db.pool, &params).await? {
+        RetryJobTxOutcome::Enqueued { new_job_id } => new_job_id,
+        RetryJobTxOutcome::NotFound => return Err(WebError::not_found(MissingReason::Missing)),
+        RetryJobTxOutcome::InvalidState => {
             return Err(WebError::Conflict(
                 "job can only be retried after it failed or was cancelled".into(),
             ));
         }
-        None => {
-            tx.rollback().await?;
-            return Err(WebError::not_found(MissingReason::Missing));
-        }
-    }
-
-    if batch && let Some(set_id) = job.beatmapset_id {
-        let superseded = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM jobs WHERE beatmapset_id = $1 AND id > $2 AND dedup_key = $3)",
-        )
-        .bind(set_id)
-        .bind(id)
-        .bind(&job.dedup_key)
-        .fetch_one(&mut *tx)
-        .await?;
-        if superseded {
+        RetryJobTxOutcome::Superseded => {
             return Err(WebError::Conflict("a newer job exists for this key".into()));
         }
-    }
-
-    let upload_file_id = if let Some(path) = upload_path.as_deref() {
-        let file_id = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM managed_files
-             WHERE rel_path = $1 AND owner_job_id = $2 AND status = 'present' AND category = 'staging'
-             ORDER BY id DESC
-             LIMIT 1
-             FOR UPDATE",
-        )
-        .bind(path)
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(file_id) = file_id else {
-            tx.rollback().await?;
-            return Err(WebError::Conflict(
-                "staged upload package is no longer available".into(),
-            ));
-        };
-        Some(file_id)
-    } else {
-        None
-    };
-
-    let inserted = sqlx::query_as::<_, (i64,)>(
-        "INSERT INTO jobs (kind, dedup_key, beatmapset_id, priority, metadata, run_after)
-         VALUES ($1, $2, $3, GREATEST($4, 100::smallint), $5, now())
-         ON CONFLICT (dedup_key) WHERE state IN ('queued', 'running') DO NOTHING
-         RETURNING id",
-    )
-    .bind(job.kind)
-    .bind(&job.dedup_key)
-    .bind(job.beatmapset_id)
-    .bind(job.priority)
-    .bind(&retry_metadata)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((new_id,)) = inserted else {
-        tx.rollback().await?;
-        return Err(WebError::Conflict(
-            "an active job already exists for this deduplication key".into(),
-        ));
-    };
-
-    if let Some(file_id) = upload_file_id {
-        let expires_at = OffsetDateTime::now_utc()
-            + Duration::seconds(state.jobs.config.cleanup.staging_seconds as i64);
-        let updated = sqlx::query(
-            "UPDATE managed_files
-             SET owner_job_id = $1, expires_at = $2
-             WHERE id = $3 AND owner_job_id = $4 AND status = 'present'",
-        )
-        .bind(new_id)
-        .bind(expires_at)
-        .bind(file_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if updated != 1 {
-            tx.rollback().await?;
+        RetryJobTxOutcome::UploadMissing => {
             return Err(WebError::Conflict(
                 "staged upload package is no longer available".into(),
             ));
         }
-    }
+        RetryJobTxOutcome::ActiveConflict => {
+            return Err(WebError::Conflict(
+                "an active job already exists for this deduplication key".into(),
+            ));
+        }
+    };
 
-    // 解除旧任务的外键引用后删除原任务, 与新建任务在同一事务内原子提交.
-    sqlx::query("UPDATE api_queries SET job_id = NULL WHERE job_id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
-         WHERE owner_job_id = $1",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("DELETE FROM job_blob_refs WHERE job_id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM jobs WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
-    tx.commit().await?;
     db.signals.wake(job.kind, job.priority.max(100));
     super::admin::audit(state, "retry_job", "job", Some(id)).await;
     Ok(JobRetryAccepted {
@@ -897,30 +672,23 @@ pub async fn batch_jobs(
     validate_choice("state", Some(&body.state), &["failed"])?;
     validate_choice("kind", body.kind.as_deref(), JOB_KINDS)?;
     validate_range(body.from, body.to)?;
-    let filter = format!("{JOBS_FILTER} AND j.finished_at <= $7");
-    let sql = if body.preview {
-        format!("SELECT COUNT(*) {filter}")
-    } else {
-        format!(
-            "SELECT j.id {filter} ORDER BY j.id DESC LIMIT {}",
-            BATCH + 1
-        )
+    let filter = JobBatchFilter {
+        cursor: body.cursor,
+        kind: body.kind.as_deref(),
+        state: &body.state,
+        set_id: body.set_id.map(i64::from),
+        from: body.from,
+        to: body.to,
+        as_of: body.as_of,
     };
-    let query = sqlx::query_scalar::<_, i64>(&sql)
-        .bind(body.cursor)
-        .bind(body.kind.as_deref())
-        .bind(&body.state)
-        .bind(body.set_id.map(i64::from))
-        .bind(body.from)
-        .bind(body.to)
-        .bind(body.as_of);
     let pool = &state.jobs.mirror.db.pool;
     let mut result = JobBatchResult::default();
     if body.preview {
-        result.matched = query.fetch_one(pool).await?;
+        result.matched = history_mapper::count_batch_jobs(pool, &filter).await?;
         return Ok(Json(result));
     }
-    let (ids, page) = into_page(query.fetch_all(pool).await?, BATCH, |id| *id);
+    let raw_ids = history_mapper::list_batch_job_ids(pool, &filter, i64::from(BATCH + 1)).await?;
+    let (ids, page) = into_page(raw_ids, BATCH, |id| *id);
     result.matched = ids.len() as i64;
     result.next_cursor = page.next_cursor;
     for id in ids {
@@ -944,32 +712,7 @@ pub async fn batch_jobs(
 
 async fn cleanup_failed_job(state: &AppState, id: i64, files: &mut i64) -> Result<bool, WebError> {
     let mirror = &state.jobs.mirror;
-    let mut tx = mirror.db.pool.begin().await?;
-    // 与重试按相同顺序锁定任务和文件. 提交后 deleting 文件不能再被转交给重试任务.
-    let failed = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM jobs WHERE id = $1 AND state = 'failed' FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if failed.is_none() {
-        return Ok(false);
-    }
-    let claimed = sqlx::query_as::<_, crate::db::ManagedFileRow>(
-        "UPDATE managed_files f
-         SET status = 'deleting', expires_at = now() + interval '5 minutes'
-         WHERE f.owner_job_id = $1 AND f.rel_path LIKE 'staging/%'
-           AND f.status IN ('planned', 'present', 'error')
-           AND NOT EXISTS (
-               SELECT 1 FROM managed_files other
-               WHERE other.rel_path = f.rel_path AND other.id <> f.id
-                 AND other.status IN ('planned', 'present', 'deleting'))
-         RETURNING f.*",
-    )
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    let claimed = history_mapper::claim_failed_job_staging_files(&mirror.db.pool, id).await?;
     if claimed.is_empty() {
         return Ok(false);
     }
@@ -1015,39 +758,19 @@ pub async fn list_cleanup_history(
     validate_choice("state", query.state.as_deref(), JOB_STATES)?;
     validate_range(query.from, query.to)?;
     let (limit, fetch) = page_params(query.limit)?;
-    let rows = sqlx::query_as::<_, CleanupHistoryRow>(CLEANUP_HISTORY_SQL)
-        .bind(query.cursor)
-        .bind(query.state.as_deref())
-        .bind(query.from)
-        .bind(query.to)
-        .bind(fetch)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = CleanupHistoryFilter {
+        cursor: query.cursor,
+        state: query.state.as_deref(),
+        from: query.from,
+        to: query.to,
+    };
+    let rows =
+        history_mapper::list_cleanup_history(&state.jobs.mirror.db.pool, &filter, fetch).await?;
     let (rows, pagination) = into_page(rows, limit, |row| row.id);
     Ok(Json(CleanupHistoryPage {
         items: rows.into_iter().map(CleanupHistoryItem::from).collect(),
         pagination,
     }))
-}
-
-async fn fetch_job_files(
-    pool: &sqlx::PgPool,
-    job_id: i64,
-    limit: i64,
-) -> Result<Vec<ManagedFileRow>, WebError> {
-    let rows = sqlx::query_as::<_, ManagedFileRow>(
-        "SELECT id, rel_path, category::text AS category, owner_job_id,
-                status::text AS status, size, created_at, expires_at, deleted_at, last_error
-         FROM managed_files
-         WHERE owner_job_id = $1
-         ORDER BY id DESC
-         LIMIT $2",
-    )
-    .bind(job_id)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
 }
 
 fn page_params(limit: Option<u32>) -> Result<(u32, i64), WebError> {

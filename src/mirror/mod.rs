@@ -2,7 +2,10 @@ pub mod error;
 pub mod model;
 pub mod upstream;
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
@@ -50,17 +53,35 @@ impl Mirror {
             return Err(MirrorError::Invalid("invalid set id".into()));
         }
         if let Some(set) = self.db.get_set_by_official(id as i64).await? {
-            if set.is_disabled() {
-                return Err(MirrorError::Unavailable);
-            }
-            if set.ready {
-                return Ok(set);
-            }
-            // 未就绪上传禁用更新时不得自动回退到官方包, 需管理员显式启用 update_enabled.
-            if set.source == SetSource::Upload && !set.update_enabled {
-                return Err(MirrorError::Unavailable);
-            }
+            return self.resolve_existing_set(id, set, access).await;
         }
+        self.enqueue_prepare_set(id, access).await
+    }
+
+    async fn resolve_existing_set(
+        &self,
+        id: u32,
+        set: BeatmapsetRow,
+        access: CacheAccess,
+    ) -> Result<BeatmapsetRow, MirrorError> {
+        if set.is_disabled() {
+            return Err(MirrorError::Unavailable);
+        }
+        if set.ready {
+            return Ok(set);
+        }
+        // 未就绪上传禁用更新时不得自动回退到官方包, 需管理员显式启用 update_enabled.
+        if set.source == SetSource::Upload && !set.update_enabled {
+            return Err(MirrorError::Unavailable);
+        }
+        self.enqueue_prepare_set(id, access).await
+    }
+
+    async fn enqueue_prepare_set(
+        &self,
+        id: u32,
+        access: CacheAccess,
+    ) -> Result<BeatmapsetRow, MirrorError> {
         if access == CacheAccess::ReadOnly {
             return Err(MirrorError::Unavailable);
         }
@@ -91,13 +112,9 @@ impl Mirror {
             return Err(MirrorError::Invalid("invalid beatmap id".into()));
         }
         if let Some(set) = self.db.get_set_by_beatmap(id as i64).await? {
-            return self
-                .request_set(
-                    u32::try_from(set.official_set_id)
-                        .map_err(|_| MirrorError::Invalid("invalid stored set id".into()))?,
-                    access,
-                )
-                .await;
+            let official_id = u32::try_from(set.official_set_id)
+                .map_err(|_| MirrorError::Invalid("invalid stored set id".into()))?;
+            return self.resolve_existing_set(official_id, set, access).await;
         }
         if access == CacheAccess::ReadOnly {
             return Err(MirrorError::Unavailable);
@@ -129,73 +146,76 @@ impl Mirror {
         Err(MirrorError::Unavailable)
     }
 
+    fn ends_with_ignore_ascii_case(path: &str, suffix: &[u8]) -> bool {
+        path.len() >= suffix.len()
+            && path.as_bytes()[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    }
+
     fn build_publish_entries(
-        package: &ImportedPackage,
+        package: ImportedPackage,
     ) -> Result<(Vec<PublishFile>, Vec<PublishBeatmap>), MirrorError> {
-        let videos: HashSet<_> = package
+        let videos: HashSet<String> = package
             .beatmaps
             .iter()
-            .filter_map(|map| map.video.as_deref())
+            .filter_map(|map| map.video.clone())
             .collect();
-        let audio: HashSet<_> = package
+        let audio: HashSet<String> = package
             .beatmaps
             .iter()
-            .filter_map(|map| map.audio.as_deref())
+            .filter_map(|map| map.audio.clone())
             .collect();
-        let backgrounds: HashSet<_> = package
+        let backgrounds: HashSet<String> = package
             .beatmaps
             .iter()
-            .filter_map(|map| map.background.as_deref())
+            .filter_map(|map| map.background.clone())
             .collect();
-        let files = package
-            .files
-            .iter()
-            .map(|file| {
-                let role = if file.path.to_ascii_lowercase().ends_with(".osu") {
-                    FileRole::Osu
-                } else if audio.contains(file.path.as_str()) {
-                    FileRole::Audio
-                } else if backgrounds.contains(file.path.as_str()) {
-                    FileRole::Background
-                } else if videos.contains(file.path.as_str()) {
-                    FileRole::Video
-                } else if file.path.to_ascii_lowercase().ends_with(".osb") {
-                    FileRole::Storyboard
-                } else {
-                    FileRole::Other
-                };
-                Ok(PublishFile {
-                    path: file.path.clone(),
-                    blob_hash: file.hash.clone(),
-                    size: i64::try_from(file.size)
-                        .map_err(|_| MirrorError::Invalid("file too large".into()))?,
-                    role,
-                    referenced_video: videos.contains(file.path.as_str()),
-                })
-            })
-            .collect::<Result<Vec<_>, MirrorError>>()?;
-        let beatmaps = package
-            .beatmaps
-            .iter()
-            .map(|map| {
-                let file = package
-                    .files
-                    .iter()
-                    .find(|file| file.path == map.path)
-                    .ok_or_else(|| MirrorError::Invalid("osu blob missing".into()))?;
-                Ok(PublishBeatmap {
-                    beatmap_id: map.id as i64,
-                    checksum: Some(map.checksum.clone()),
-                    difficulty: map.difficulty.clone(),
-                    mode: map.mode as i16,
-                    osu_blob_hash: file.hash.clone(),
-                    audio_path: map.audio.clone(),
-                    background_path: map.background.clone(),
-                    video_path: map.video.clone(),
-                    metadata: json!({}),
-                })
-            })
-            .collect::<Result<Vec<_>, MirrorError>>()?;
+        let mut osu_hashes: HashMap<String, String> =
+            HashMap::with_capacity(package.beatmaps.len());
+        let mut files = Vec::with_capacity(package.files.len());
+        for file in package.files {
+            let is_osu = Self::ends_with_ignore_ascii_case(&file.path, b".osu");
+            let referenced_video = videos.contains(file.path.as_str());
+            let role = if is_osu {
+                osu_hashes.insert(file.path.clone(), file.hash.clone());
+                FileRole::Osu
+            } else if audio.contains(file.path.as_str()) {
+                FileRole::Audio
+            } else if backgrounds.contains(file.path.as_str()) {
+                FileRole::Background
+            } else if referenced_video {
+                FileRole::Video
+            } else if Self::ends_with_ignore_ascii_case(&file.path, b".osb") {
+                FileRole::Storyboard
+            } else {
+                FileRole::Other
+            };
+            files.push(PublishFile {
+                path: file.path,
+                blob_hash: file.hash,
+                size: i64::try_from(file.size)
+                    .map_err(|_| MirrorError::Invalid("file too large".into()))?,
+                role,
+                referenced_video,
+            });
+        }
+        let mut beatmaps = Vec::with_capacity(package.beatmaps.len());
+        for map in package.beatmaps {
+            let osu_blob_hash = osu_hashes
+                .get(&map.path)
+                .cloned()
+                .ok_or_else(|| MirrorError::Invalid("osu blob missing".into()))?;
+            beatmaps.push(PublishBeatmap {
+                beatmap_id: map.id as i64,
+                checksum: Some(map.checksum),
+                difficulty: map.difficulty,
+                mode: map.mode as i16,
+                osu_blob_hash,
+                audio_path: map.audio,
+                background_path: map.background,
+                video_path: map.video,
+                metadata: json!({}),
+            });
+        }
         Ok((files, beatmaps))
     }
 
@@ -203,7 +223,7 @@ impl Mirror {
         &self,
         token: LeaseToken,
         set: &BeatmapsetRow,
-        package: &ImportedPackage,
+        package: ImportedPackage,
         snapshot: &UpstreamSnapshot,
         source: SetSource,
         config: &SchedulerConfig,
@@ -257,22 +277,19 @@ impl Mirror {
         &self,
         token: LeaseToken,
         set: &BeatmapsetRow,
-        package: &ImportedPackage,
+        package: ImportedPackage,
     ) -> Result<i64, MirrorError> {
         if package.set_id as i64 != set.official_set_id {
             return Err(MirrorError::Invalid("set identity mismatch".into()));
         }
-        let (files, beatmaps) = Self::build_publish_entries(package)?;
-        let title = package.beatmaps.iter().find_map(|m| m.title.as_deref());
-        let artist = package.beatmaps.iter().find_map(|m| m.artist.as_deref());
-        let creator = package.beatmaps.iter().find_map(|m| m.creator.as_deref());
         let metadata = json!({
             "missing_resources": package.missing_resources,
             "incomplete": package.missing_resources,
-            "title": title,
-            "artist": artist,
-            "creator": creator,
+            "title": package.beatmaps.iter().find_map(|m| m.title.as_deref()),
+            "artist": package.beatmaps.iter().find_map(|m| m.artist.as_deref()),
+            "creator": package.beatmaps.iter().find_map(|m| m.creator.as_deref()),
         });
+        let (files, beatmaps) = Self::build_publish_entries(package)?;
         let generation = self
             .db
             .publish_set_index(
@@ -309,17 +326,29 @@ impl Mirror {
         ttl: Duration,
     ) -> Result<Arc<Archive>, MirrorError> {
         let set = self.request_set(official_id, CacheAccess::ReadOnly).await?;
+        self.archive_for_set(token, &set, official_id, video, ttl)
+            .await
+    }
+
+    async fn archive_for_set(
+        &self,
+        token: LeaseToken,
+        set: &BeatmapsetRow,
+        official_id: u32,
+        video: bool,
+        ttl: Duration,
+    ) -> Result<Arc<Archive>, MirrorError> {
         let files = self.db.set_files(set.id).await?;
         let selected: Vec<_> = files
             .into_iter()
             .filter(|file| video || !file.referenced_video || file.role != FileRole::Video)
             .collect();
-        let hashes = selected
+        let hashes: Vec<&str> = selected
             .iter()
             .map(|file| file.blob_hash.as_str())
             .collect();
         self.db
-            .acquire_blob_refs(token, BlobRefKind::Read, ttl, hashes)
+            .acquire_blob_refs(token, BlobRefKind::Read, ttl, hashes.clone())
             .await?;
         let current = self
             .db
@@ -329,24 +358,23 @@ impl Mirror {
         if current.generation != set.generation || current.is_disabled() || !current.ready {
             return Err(MirrorError::Conflict);
         }
-        let mut entries = Vec::new();
+        let blob_rows = self.db.get_blobs(&hashes).await?;
+        let blobs: HashMap<&str, &BlobRow> = blob_rows
+            .iter()
+            .map(|blob| (blob.hash.as_str(), blob))
+            .collect();
+        let mut entries = Vec::with_capacity(selected.len());
+        let mut verify = Vec::with_capacity(selected.len());
         for file in selected {
-            let blob = self
-                .db
-                .get_blob(&file.blob_hash)
-                .await?
+            let blob = blobs
+                .get(file.blob_hash.as_str())
+                .copied()
                 .ok_or(MirrorError::Unavailable)?;
             if blob.status != BlobStatus::Present || blob.size != file.size {
                 return Err(MirrorError::Unavailable);
             }
             let path = self.storage.blob_path(&file.blob_hash)?;
-            self.storage.ensure_safe(&path).await?;
-            let metadata = tokio::fs::metadata(&path)
-                .await
-                .map_err(crate::storage::error::StorageError::from)?;
-            if metadata.len() != blob.size as u64 {
-                return Err(MirrorError::Unavailable);
-            }
+            verify.push((path.clone(), blob.size as u64));
             entries.push(Entry {
                 name: file.path,
                 size: blob.size as u64,
@@ -354,6 +382,9 @@ impl Mirror {
                 identity: file.blob_hash,
                 source: Source::File(path),
             });
+        }
+        if !self.storage.verify_files_safe(verify).await? {
+            return Err(MirrorError::Unavailable);
         }
         Ok(self
             .storage
@@ -448,13 +479,12 @@ impl Mirror {
             .filter(|blob| blob.status == BlobStatus::Present && blob.size == file.size)
             .ok_or(MirrorError::Unavailable)?;
         let path = self.storage.blob_path(&blob.hash)?;
-        self.storage.ensure_safe(&path).await?;
-        if tokio::fs::metadata(&path)
-            .await
-            .map_err(crate::storage::error::StorageError::from)?
-            .len()
-            != blob.size as u64
-        {
+        let metadata = self.storage.ensure_safe(&path).await?.ok_or_else(|| {
+            crate::storage::error::StorageError::from(std::io::Error::from(
+                std::io::ErrorKind::NotFound,
+            ))
+        })?;
+        if metadata.len() != blob.size as u64 {
             return Err(MirrorError::Unavailable);
         }
         Ok(model::ResourceFile {
@@ -477,14 +507,15 @@ impl Mirror {
         if ids.is_empty() || ids.len() > self.storage.limits.batch_count {
             return Err(MirrorError::Invalid("invalid pack count".into()));
         }
-        let unique: HashSet<_> = ids.iter().copied().collect();
-        if unique.len() != ids.len() {
+        let mut unique = HashSet::with_capacity(ids.len());
+        if ids.iter().any(|&id| !unique.insert(id)) {
             return Err(MirrorError::Invalid("duplicate pack member".into()));
         }
+        let mut sets = Vec::with_capacity(ids.len());
         let mut unavailable = false;
-        for id in ids {
-            match self.request_set(*id, access).await {
-                Ok(_) => {}
+        for &id in ids {
+            match self.request_set(id, access).await {
+                Ok(set) => sets.push((id, set)),
                 Err(MirrorError::Unavailable) => unavailable = true,
                 Err(error) => return Err(error),
             }
@@ -492,10 +523,10 @@ impl Mirror {
         if unavailable {
             return Err(MirrorError::Unavailable);
         }
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(sets.len());
         let mut total = 0u64;
-        for id in ids {
-            let archive = self.archive(token, *id, video, ttl).await?;
+        for (id, set) in sets {
+            let archive = self.archive_for_set(token, &set, id, video, ttl).await?;
             total = total
                 .checked_add(archive.size)
                 .ok_or_else(|| MirrorError::Invalid("pack size overflow".into()))?;

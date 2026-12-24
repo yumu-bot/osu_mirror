@@ -1,8 +1,7 @@
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
-use tokio::io::AsyncReadExt;
 
 use super::{
     Storage,
@@ -90,25 +89,24 @@ impl Storage {
     ) -> Result<ImportedPackage, StorageError> {
         let files = self.inspect(package.clone(), set_id).await?;
         self.require_space(files.iter().map(|(_, size)| *size).sum())?;
-        let directory = self.path(&format!(
-            "staging/{}/{}/extract",
-            token.job_id, token.fencing
-        ))?;
+        let extract_prefix = format!("staging/{}/{}/extract", token.job_id, token.fencing);
+        let directory = self.path(&extract_prefix)?;
         self.ensure_safe(&directory).await?;
-        let mut records = Vec::new();
-        for (index, _) in files.iter().enumerate() {
-            let (id, _) = self
-                .plan_file(
-                    db,
-                    token,
-                    &format!("extract/{index}"),
+        tokio::fs::create_dir_all(&directory).await?;
+        let expires_at = Some(OffsetDateTime::now_utc() + retention);
+        let mut records = Vec::with_capacity(files.len());
+        for index in 0..files.len() {
+            let relative = format!("{extract_prefix}/{index}");
+            let row = db
+                .plan_managed_file(
+                    &relative,
                     ManagedCategory::Extract,
-                    retention,
+                    Some(token.job_id),
+                    expires_at,
                 )
                 .await?;
-            records.push(id);
+            records.push(row.id);
         }
-        tokio::fs::create_dir_all(&directory).await?;
         let imported = self.extract(package, directory.clone(), set_id).await?;
         for (index, file) in imported.files.iter().enumerate() {
             let size = i64::try_from(file.size).map_err(|_| StorageError::Overflow)?;
@@ -174,39 +172,49 @@ impl Storage {
 
     /// 流式计算 SHA-256 与大小, 用于复用或原子恢复前确认实际字节.
     async fn verify_file(&self, path: &Path, hash: &str, size: u64) -> Result<(), StorageError> {
-        let mut file = tokio::fs::File::open(path).await?;
-        if file.metadata().await?.len() != size {
-            return Err(StorageError::Invalid("blob size mismatch".into()));
-        }
-        let mut digest = Sha256::new();
-        let mut buffer = vec![0; 65536];
-        loop {
-            let n = file.read(&mut buffer).await?;
-            if n == 0 {
-                break;
+        let path = path.to_path_buf();
+        let hash = hash.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut file = std::fs::File::open(&path)?;
+            if file.metadata()?.len() != size {
+                return Err(StorageError::Invalid("blob size mismatch".into()));
             }
-            digest.update(&buffer[..n]);
-        }
-        if format!("{:x}", digest.finalize()) != hash {
-            return Err(StorageError::Invalid("blob hash mismatch".into()));
-        }
-        Ok(())
+            let mut digest = Sha256::new();
+            let mut buffer = [0u8; 65536];
+            loop {
+                let n = file.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                digest.update(&buffer[..n]);
+            }
+            if format!("{:x}", digest.finalize()) != hash {
+                return Err(StorageError::Invalid("blob hash mismatch".into()));
+            }
+            Ok(())
+        })
+        .await?
     }
 
     /// 对账发现的孤儿 blob 的实测摘要, 用于留档后按规则回收.
     async fn orphan_digest(&self, path: &Path, hash: &str) -> Result<BlobDigest, StorageError> {
-        let mut file = tokio::fs::File::open(path).await?;
-        let size = file.metadata().await?.len();
-        let mut crc = crc32fast::Hasher::new();
-        let mut buffer = vec![0; 65536];
-        loop {
-            let n = file.read(&mut buffer).await?;
-            if n == 0 {
-                break;
+        let path = path.to_path_buf();
+        let hash = hash.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut file = std::fs::File::open(&path)?;
+            let size = file.metadata()?.len();
+            let mut crc = crc32fast::Hasher::new();
+            let mut buffer = [0u8; 65536];
+            loop {
+                let n = file.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                crc.update(&buffer[..n]);
             }
-            crc.update(&buffer[..n]);
-        }
-        Ok(BlobDigest::new(hash, size, crc.finalize()))
+            Ok(BlobDigest::new(&hash, size, crc.finalize()))
+        })
+        .await?
     }
 
     /// 一轮 GC: 恢复崩溃删除, 领取候选后经删除守卫 unlink.
@@ -380,9 +388,8 @@ impl Storage {
                 }
                 if blob.status == BlobStatus::Present {
                     let path = self.blob_path(&blob.hash)?;
-                    self.ensure_safe(&path).await?;
-                    match tokio::fs::metadata(&path).await {
-                        Ok(metadata)
+                    match self.ensure_safe(&path).await? {
+                        Some(metadata)
                             if metadata.is_file() && metadata.len() == blob.size as u64 =>
                         {
                             if budget > 0 && blob.hash > cursor {
@@ -410,15 +417,14 @@ impl Storage {
                                 }
                             }
                         }
-                        Ok(_) => {
+                        Some(_) => {
                             db.mark_blob_error(&blob.hash, "blob size/type mismatch")
                                 .await?
                         }
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        None => {
                             db.mark_blob_error(&blob.hash, "blob missing during reconciliation")
                                 .await?
                         }
-                        Err(error) => return Err(error.into()),
                     }
                 }
             }
@@ -447,13 +453,8 @@ impl Storage {
                     continue;
                 }
                 let path = self.path(&file.rel_path)?;
-                self.ensure_safe(&path).await?;
-                match tokio::fs::symlink_metadata(&path).await {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        db.mark_managed_deleted(file.id).await?;
-                    }
-                    Err(error) => return Err(error.into()),
+                if self.ensure_safe(&path).await?.is_none() {
+                    db.mark_managed_deleted(file.id).await?;
                 }
             }
             after = rows.last().ok_or(StorageError::Unavailable)?.id;

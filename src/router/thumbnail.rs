@@ -11,7 +11,10 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::Response,
 };
-use image::{DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage, imageops::FilterType};
+use image::{
+    DynamicImage, GenericImageView, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+    imageops::FilterType,
+};
 use serde::Deserialize;
 use time::Duration as LeaseDuration;
 use tokio::sync::{Semaphore, watch};
@@ -144,18 +147,18 @@ impl ThumbnailCache {
 
 struct InFlightGuard {
     cache: &'static ThumbnailCache,
-    key: CacheKey,
+    key: Option<CacheKey>,
     tx: Option<watch::Sender<Option<Bytes>>>,
     size: ThumbnailSize,
 }
 
 impl InFlightGuard {
     fn finish(mut self, bytes: Bytes, store: bool) {
-        {
+        if let Some(key) = self.key.take() {
             let mut state = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.in_flight.remove(&self.key);
+            state.in_flight.remove(&key);
             if store {
-                state.insert(self.key.clone(), bytes.clone());
+                state.insert(key, bytes.clone());
             }
         }
         if let Some(tx) = self.tx.take() {
@@ -167,8 +170,10 @@ impl InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if let Some(tx) = self.tx.take() {
-            let mut state = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.in_flight.remove(&self.key);
+            if let Some(key) = self.key.take() {
+                let mut state = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.in_flight.remove(&key);
+            }
             let _ = tx.send(Some(placeholder_webp(self.size)));
         }
     }
@@ -234,10 +239,25 @@ fn encode_thumbnail(raw: Vec<u8>, size: ThumbnailSize) -> Option<Bytes> {
     // Crop first to bound intermediate allocations for extreme aspect ratios.
     let w = src_w.min((src_h * dst_w / dst_h).max(1));
     let h = src_h.min((src_w * dst_h / dst_w).max(1));
-    let resized = img
-        .crop_imm((src_w - w) / 2, (src_h - h) / 2, w, h)
-        .resize_exact(dst_w, dst_h, FilterType::Triangle);
-    let rgb = DynamicImage::ImageRgb8(resized.to_rgb8());
+    let x = (src_w - w) / 2;
+    let y = (src_h - h) / 2;
+    let rgb_buf = match img {
+        DynamicImage::ImageRgb8(buf) => {
+            let view = buf.view(x, y, w, h);
+            image::imageops::resize(&*view, dst_w, dst_h, FilterType::Triangle)
+        }
+        other => {
+            let cropped = if w == src_w && h == src_h {
+                other
+            } else {
+                other.crop_imm(x, y, w, h)
+            };
+            cropped
+                .resize_exact(dst_w, dst_h, FilterType::Triangle)
+                .into_rgb8()
+        }
+    };
+    let rgb = DynamicImage::ImageRgb8(rgb_buf);
     let mut out = Vec::new();
     rgb.write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
         .ok()?;
@@ -273,7 +293,7 @@ async fn load_or_generate(path: PathBuf, file_size: u64, key: CacheKey) -> Bytes
 
     let guard = InFlightGuard {
         cache,
-        key,
+        key: Some(key),
         tx,
         size,
     };

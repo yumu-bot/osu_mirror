@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use time::OffsetDateTime;
 
 use super::model::*;
@@ -33,18 +35,16 @@ async fn upgrade_if_admin(
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "UPDATE api_queries SET priority = 100, run_after = now()
-         WHERE job_id = $1 AND state = 'queued' AND kind = 'set_lookup'",
-    )
-    .bind(job_id)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
         "UPDATE api_queries
-         SET metadata = jsonb_set(metadata, '{admin_quota_exempt}', 'true'::jsonb)
-         WHERE job_id = $1 AND state = 'queued' AND kind = 'set_lookup'
-           AND NOT (metadata ? 'admin_quota_exempt_used')
-           AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND attempts <= 1)",
+         SET priority = 100,
+             run_after = now(),
+             metadata = CASE
+                 WHEN NOT (metadata ? 'admin_quota_exempt_used')
+                  AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND attempts <= 1)
+                 THEN jsonb_set(metadata, '{admin_quota_exempt}', 'true'::jsonb)
+                 ELSE metadata
+             END
+         WHERE job_id = $1 AND state = 'queued' AND kind = 'set_lookup'",
     )
     .bind(job_id)
     .execute(&mut **tx)
@@ -52,7 +52,11 @@ async fn upgrade_if_admin(
     Ok(())
 }
 
-async fn insert_job<'e, E>(executor: E, spec: &JobSpec) -> Result<Option<i64>, DbError>
+async fn insert_job<'e, E>(
+    executor: E,
+    spec: &JobSpec,
+    beatmapset_id: Option<i64>,
+) -> Result<Option<i64>, DbError>
 where
     E: sqlx::PgExecutor<'e>,
 {
@@ -64,7 +68,7 @@ where
     )
     .bind(spec.kind)
     .bind(&spec.dedup_key)
-    .bind(spec.beatmapset_id)
+    .bind(beatmapset_id)
     .bind(spec.run_after)
     .bind(spec.priority)
     .bind(&spec.metadata)
@@ -79,6 +83,7 @@ where
 async fn bounded_enqueue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     spec: &JobSpec,
+    beatmapset_id: Option<i64>,
     max_queued: i64,
 ) -> Result<EnqueueOutcome, DbError> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -109,7 +114,7 @@ async fn bounded_enqueue(
         return Err(DbError::QueueFull);
     }
 
-    if let Some(job_id) = insert_job(&mut **tx, spec).await? {
+    if let Some(job_id) = insert_job(&mut **tx, spec, beatmapset_id).await? {
         return Ok(EnqueueOutcome {
             job_id,
             reused: false,
@@ -145,7 +150,7 @@ impl Db {
     }
 
     pub async fn enqueue_job(&self, spec: &JobSpec) -> Result<EnqueueOutcome, DbError> {
-        if let Some(job_id) = insert_job(&self.pool, spec).await? {
+        if let Some(job_id) = insert_job(&self.pool, spec, spec.beatmapset_id).await? {
             self.signals.enqueued(spec, false);
             return Ok(EnqueueOutcome {
                 job_id,
@@ -159,9 +164,11 @@ impl Db {
         .fetch_optional(&self.pool)
         .await?;
         let (job_id,) = row.ok_or_else(|| DbError::DedupConflict(spec.dedup_key.clone()))?;
-        let mut tx = self.pool.begin().await?;
-        upgrade_if_admin(&mut tx, job_id, spec).await?;
-        tx.commit().await?;
+        if spec.priority >= 100 {
+            let mut tx = self.pool.begin().await?;
+            upgrade_if_admin(&mut tx, job_id, spec).await?;
+            tx.commit().await?;
+        }
         self.signals.enqueued(spec, true);
         Ok(EnqueueOutcome {
             job_id,
@@ -176,7 +183,7 @@ impl Db {
         max_queued: i64,
     ) -> Result<EnqueueOutcome, DbError> {
         let mut tx = self.pool.begin().await?;
-        let outcome = bounded_enqueue(&mut tx, spec, max_queued).await?;
+        let outcome = bounded_enqueue(&mut tx, spec, spec.beatmapset_id, max_queued).await?;
         tx.commit().await?;
         self.signals.enqueued(spec, outcome.reused);
         Ok(outcome)
@@ -186,16 +193,18 @@ impl Db {
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         spec: &JobSpec,
+        beatmapset_id: Option<i64>,
         max_queued: i64,
     ) -> Result<EnqueueOutcome, DbError> {
-        bounded_enqueue(tx, spec, max_queued).await
+        bounded_enqueue(tx, spec, beatmapset_id, max_queued).await
     }
     pub(crate) async fn enqueue_job_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         spec: &JobSpec,
+        beatmapset_id: Option<i64>,
     ) -> Result<EnqueueOutcome, DbError> {
-        if let Some(job_id) = insert_job(&mut **tx, spec).await? {
+        if let Some(job_id) = insert_job(&mut **tx, spec, beatmapset_id).await? {
             return Ok(EnqueueOutcome {
                 job_id,
                 reused: false,
@@ -295,10 +304,52 @@ impl Db {
         }))
     }
 
+    /// 批量将到期谱面集入队为 check_update 任务, 单条 SQL 替代逐条查询与入队.
+    pub async fn enqueue_due_check_jobs(
+        &self,
+        cutoff: OffsetDateTime,
+        limit: i64,
+    ) -> Result<u64, DbError> {
+        let inserted = sqlx::query(
+            "WITH due AS (
+                 SELECT s.id, s.official_set_id
+                 FROM beatmapsets s
+                 WHERE (s.update_enabled OR s.source = 'upload')
+                   AND s.ready
+                   AND s.disabled_at IS NULL
+                   AND s.next_check_at IS NOT NULL
+                   AND s.next_check_at <= $1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM jobs j
+                       WHERE j.beatmapset_id = s.id AND j.kind = 'check_update'
+                         AND j.state IN ('queued', 'running'))
+                 ORDER BY s.next_check_at
+                 LIMIT $2
+             )
+             INSERT INTO jobs (kind, dedup_key, beatmapset_id, run_after, priority, metadata)
+             SELECT 'check_update',
+                    'check:' || due.official_set_id::text,
+                    due.id,
+                    now(),
+                    0,
+                    jsonb_build_object('official_set_id', due.official_set_id, 'admin', false)
+             FROM due
+             ON CONFLICT (dedup_key) WHERE state IN ('queued', 'running') DO NOTHING",
+        )
+        .bind(cutoff)
+        .bind(limit)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if inserted > 0 {
+            self.signals.wake(JobKind::CheckUpdate, 0);
+        }
+        Ok(inserted)
+    }
+
     /// 读取租约: 无业务 worker, 由 router/归档读取持有, heartbeat 续约, finish 释放.
     /// state 直接 running 且 fencing=1, worker 的 queued 领取不会选中.
     pub async fn begin_read_lease(&self, ttl: time::Duration) -> Result<JobLease, DbError> {
-        let mut tx = self.pool.begin().await?;
         let row = sqlx::query_as::<_, JobRow>(
             "INSERT INTO jobs
                  (kind, dedup_key, state, priority, run_after, fencing,
@@ -308,9 +359,8 @@ impl Db {
              RETURNING *",
         )
         .bind(OffsetDateTime::now_utc() + ttl)
-        .fetch_one(&mut *tx)
+        .fetch_one(&self.pool)
         .await?;
-        tx.commit().await?;
         Ok(JobLease {
             token: LeaseToken {
                 job_id: row.id,
@@ -402,8 +452,8 @@ impl Db {
 
     pub async fn finish_job(&self, token: LeaseToken, finish: JobFinish) -> Result<(), DbError> {
         let (state, error_summary) = match &finish {
-            JobFinish::Succeeded { summary } => (JobState::Succeeded, summary.clone()),
-            JobFinish::Failed { error } => (JobState::Failed, Some(error.clone())),
+            JobFinish::Succeeded { summary } => (JobState::Succeeded, summary.as_deref()),
+            JobFinish::Failed { error } => (JobState::Failed, Some(error.as_str())),
             JobFinish::Cancelled => (JobState::Cancelled, None),
         };
 
@@ -417,7 +467,7 @@ impl Db {
                  WHERE id = $3 AND fencing = $4 AND state = 'running'",
             )
             .bind(state)
-            .bind(&error_summary)
+            .bind(error_summary)
             .bind(token.job_id)
             .bind(token.fencing)
             .execute(&mut *tx)
@@ -431,7 +481,7 @@ impl Db {
                    AND lease_expires_at > now() AND NOT cancel_requested",
             )
             .bind(state)
-            .bind(&error_summary)
+            .bind(error_summary)
             .bind(token.job_id)
             .bind(token.fencing)
             .execute(&mut *tx)
@@ -545,48 +595,36 @@ impl Db {
 
     /// 返回是否找到任务; running 任务只标记取消, 由执行者在心跳/发布前重查.
     pub async fn cancel_job(&self, job_id: i64) -> Result<bool, DbError> {
-        let mut tx = self.pool.begin().await?;
-        let queued = sqlx::query(
-            "UPDATE jobs SET state = 'cancelled', finished_at = now()
-             WHERE id = $1 AND state = 'queued'",
+        let affected = sqlx::query(
+            "UPDATE jobs
+             SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE state END,
+                 finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,
+                 cancel_requested = CASE WHEN state = 'running' THEN true ELSE cancel_requested END
+             WHERE id = $1 AND state IN ('queued', 'running')",
         )
         .bind(job_id)
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await?
         .rows_affected();
-        if queued == 1 {
-            tx.commit().await?;
-            return Ok(true);
-        }
-        let running = sqlx::query(
-            "UPDATE jobs SET cancel_requested = true WHERE id = $1 AND state = 'running'",
-        )
-        .bind(job_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        tx.commit().await?;
-        Ok(running == 1)
+        Ok(affected == 1)
     }
 
     pub async fn cancel_jobs_for_set(&self, set_id: i64) -> Result<u64, DbError> {
-        let mut tx = self.pool.begin().await?;
-        let queued = sqlx::query(
-            "UPDATE jobs SET state = 'cancelled', finished_at = now()
-             WHERE beatmapset_id = $1 AND state = 'queued'",
+        let cancelled = sqlx::query_scalar::<_, i64>(
+            "WITH updated AS (
+                 UPDATE jobs
+                 SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE state END,
+                     finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,
+                     cancel_requested = CASE WHEN state = 'running' THEN true ELSE cancel_requested END
+                 WHERE beatmapset_id = $1 AND state IN ('queued', 'running')
+                 RETURNING state
+             )
+             SELECT count(*) FROM updated WHERE state = 'cancelled'",
         )
         .bind(set_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        sqlx::query(
-            "UPDATE jobs SET cancel_requested = true WHERE beatmapset_id = $1 AND state = 'running'",
-        )
-        .bind(set_id)
-        .execute(&mut *tx)
+        .fetch_one(&self.pool)
         .await?;
-        tx.commit().await?;
-        Ok(queued)
+        Ok(cancelled as u64)
     }
 
     pub async fn job(&self, job_id: i64) -> Result<Option<JobRow>, DbError> {
@@ -635,28 +673,30 @@ impl Db {
         // 管理员任务的 set_lookup 按 100 入队优先执行; 锁 owner 后按最新 priority/attempts
         // 决定本次查询是否首次豁免, 避免管理员提级落在 worker 读取任务之后.
         let mut priority = spec.priority;
-        let mut metadata = spec.metadata.clone();
+        let mut metadata = Cow::Borrowed(&spec.metadata);
         if spec.kind == ApiQueryKind::SetLookup
             && let Some(job_id) = spec.job_id
         {
-            if let Some(metadata) = metadata.as_object_mut() {
-                metadata.remove("admin_quota_exempt");
+            if metadata.get("admin_quota_exempt").is_some()
+                && let Some(obj) = metadata.to_mut().as_object_mut()
+            {
+                obj.remove("admin_quota_exempt");
             }
-            let exemption_used = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (
-                     SELECT 1 FROM api_queries
-                     WHERE dedup_key = $1 AND metadata ? 'admin_quota_exempt_used'
-                 )",
-            )
-            .bind(&spec.dedup_key)
-            .fetch_one(&mut *tx)
-            .await?;
-            let exemption_used = exemption_used
-                || metadata
-                    .get("admin_quota_exempt_used")
-                    .and_then(|value| value.as_bool())
-                    == Some(true);
-            let owner = sqlx::query_as::<_, (i16, i32, String)>(
+            let in_memory_used = metadata
+                .get("admin_quota_exempt_used")
+                .and_then(|value| value.as_bool())
+                == Some(true);
+            let exemption_used = in_memory_used
+                || sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM api_queries
+                         WHERE dedup_key = $1 AND metadata ? 'admin_quota_exempt_used'
+                     )",
+                )
+                .bind(&spec.dedup_key)
+                .fetch_one(&mut *tx)
+                .await?;
+            let owner = sqlx::query_as::<_, (i16, i32, JobKind)>(
                 "SELECT priority, attempts, kind FROM jobs WHERE id = $1 FOR SHARE",
             )
             .bind(job_id)
@@ -666,19 +706,21 @@ impl Db {
                 let exempt = !exemption_used
                     && owner_priority >= 100
                     && attempts <= 1
-                    && kind == JobKind::CheckUpdate.as_str();
+                    && kind == JobKind::CheckUpdate;
                 if owner_priority >= 100 {
                     priority = 100;
                 }
-                if let Some(metadata) = metadata.as_object_mut() {
+                if ((exemption_used && !in_memory_used) || exempt)
+                    && let Some(obj) = metadata.to_mut().as_object_mut()
+                {
                     if exemption_used {
-                        metadata.insert(
+                        obj.insert(
                             "admin_quota_exempt_used".to_string(),
                             serde_json::Value::Bool(true),
                         );
                     }
                     if exempt {
-                        metadata.insert(
+                        obj.insert(
                             "admin_quota_exempt".to_string(),
                             serde_json::Value::Bool(true),
                         );
@@ -699,7 +741,7 @@ impl Db {
         .bind(spec.set_id)
         .bind(spec.beatmap_id)
         .bind(priority)
-        .bind(&metadata)
+        .bind(&*metadata)
         .fetch_optional(&mut *tx)
         .await?;
 
@@ -789,21 +831,20 @@ impl Db {
         Ok(row)
     }
 
-    /// 领取下一条可拼批的 set_lookup 查询, 且其 beatmap_ids 数量不超过 max_ids (严格 <= 50).
-    pub async fn claim_batchable_api_query(
+    /// 批量领取可拼批的 set_lookup 查询, 严格保证返回行 beatmap_ids 总数 <= max_ids.
+    pub async fn claim_batchable_api_queries(
         &self,
         lease: time::Duration,
         max_ids: i32,
-    ) -> Result<Option<ApiQueryRow>, DbError> {
+    ) -> Result<Vec<ApiQueryRow>, DbError> {
         if max_ids <= 0 {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let row = sqlx::query_as::<_, ApiQueryRow>(
-            "UPDATE api_queries
-             SET state = 'running', started_at = now(), lease_expires_at = $1,
-                 fencing = fencing + 1
-             WHERE id = (
-                 SELECT id FROM api_queries
+        let rows = sqlx::query_as::<_, ApiQueryRow>(
+            "WITH locked AS (
+                 SELECT id, jsonb_array_length(metadata->'beatmap_ids') AS cnt,
+                        priority, run_after
+                 FROM api_queries
                  WHERE state = 'queued' AND run_after <= now()
                    AND kind = 'set_lookup'
                    AND jsonb_typeof(metadata->'beatmap_ids') = 'array'
@@ -813,15 +854,53 @@ impl Db {
                        WHERE j.id = api_queries.job_id AND j.state IN ('cancelled', 'failed')))
                  ORDER BY priority DESC, run_after, id
                  FOR UPDATE SKIP LOCKED
-                 LIMIT 1
+                 LIMIT $2
+             ),
+             picked AS (
+                 SELECT id, SUM(cnt) OVER (ORDER BY priority DESC, run_after, id) AS total
+                 FROM locked
              )
+             UPDATE api_queries
+             SET state = 'running', started_at = now(), lease_expires_at = $1,
+                 fencing = fencing + 1
+             WHERE id IN (SELECT id FROM picked WHERE total <= $2)
              RETURNING *",
         )
         .bind(OffsetDateTime::now_utc() + lease)
         .bind(max_ids)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await?;
-        Ok(row)
+        Ok(rows)
+    }
+
+    pub async fn finish_api_queries_batch(
+        &self,
+        ids: &[i64],
+        fencings: &[i64],
+        states: &[&str],
+        summaries: &[Option<String>],
+    ) -> Result<(), DbError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE api_queries AS q
+             SET state = v.state,
+                 result_summary = v.summary,
+                 known_missing_until = NULL,
+                 finished_at = now(),
+                 lease_expires_at = NULL
+             FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::text[])
+                 AS v(id, fencing, state, summary)
+             WHERE q.id = v.id AND q.fencing = v.fencing AND q.state = 'running'",
+        )
+        .bind(ids)
+        .bind(fencings)
+        .bind(states)
+        .bind(summaries)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn retry_as_set_lookup(&self, id: i64, fencing: i64) -> Result<(), DbError> {
@@ -873,13 +952,11 @@ impl Db {
         finish: ApiQueryFinish,
     ) -> Result<(), DbError> {
         let (state, summary, missing_until) = match &finish {
-            ApiQueryFinish::Done { summary } => (ApiQueryState::Done, summary.clone(), None),
-            ApiQueryFinish::Failed { error } => (ApiQueryState::Failed, Some(error.clone()), None),
-            ApiQueryFinish::Missing { until } => (
-                ApiQueryState::Done,
-                Some("missing".to_string()),
-                Some(*until),
-            ),
+            ApiQueryFinish::Done { summary } => (ApiQueryState::Done, summary.as_deref(), None),
+            ApiQueryFinish::Failed { error } => (ApiQueryState::Failed, Some(error.as_str()), None),
+            ApiQueryFinish::Missing { until } => {
+                (ApiQueryState::Done, Some("missing"), Some(*until))
+            }
         };
         let done = sqlx::query(
             "UPDATE api_queries
@@ -888,7 +965,7 @@ impl Db {
              WHERE id = $4 AND fencing = $5 AND state = 'running'",
         )
         .bind(state)
-        .bind(&summary)
+        .bind(summary)
         .bind(missing_until)
         .bind(query_id)
         .bind(fencing)

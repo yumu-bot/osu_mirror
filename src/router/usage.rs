@@ -4,10 +4,19 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::FromRow;
 use time::{Duration as TimeDuration, OffsetDateTime};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::{
+    entity::usage::{
+        AccountUsageRow, ApiQueryListRow, ApiRequestEventRow, CooldownRow, DownloadEventRow,
+    },
+    mapper::usage::{
+        self as usage_mapper, AccountListFilter, ApiQueryFilter, ApiRequestEventFilter,
+        CooldownFilter, DownloadEventFilter,
+    },
+};
 
 use super::{
     AppState,
@@ -38,133 +47,6 @@ const API_QUERY_KINDS: &[&str] = &[
 const API_QUERY_STATES: &[&str] = &["queued", "running", "done", "failed", "cancelled"];
 const API_SOURCES: &[&str] = &["background", "admin"];
 const API_EVENT_STATES: &[&str] = &["reserved", "sent", "failed", "not_sent", "unknown"];
-
-// 不查询 osu_session, 只暴露 has_session.
-const ACCOUNT_USAGE_COLUMNS: &str = r#"
-SELECT a.id,
-       a.name,
-       a.enabled,
-       a.daily_limit,
-       a.cooldown_until,
-       a.last_selected_at,
-       a.session_updated_at,
-       a.last_error,
-       a.created_at,
-       a.updated_at,
-       (a.osu_session IS NOT NULL AND octet_length(a.osu_session) > 0) AS has_session,
-       COALESCE(u.used, 0)::bigint AS used_24h,
-       u.last_reserved_at
-"#;
-
-const ACCOUNT_USAGE_FROM: &str = r#"
-FROM download_accounts a
-LEFT JOIN LATERAL (
-    SELECT count(*) AS used, max(e.reserved_at) AS last_reserved_at
-    FROM account_download_events e
-    WHERE e.account_id = a.id
-      AND e.reserved_at > now() - interval '24 hours'
-      AND e.state <> 'not_sent'
-) u ON TRUE
-"#;
-
-const ACCOUNT_FILTERS: &str = r#"
-WHERE ($1::bigint IS NULL OR a.id = $1)
-  AND ($2::boolean IS NULL OR a.enabled = $2)
-  AND ($3::text IS NULL
-       OR a.name ILIKE '%' || $3 || '%'
-       OR a.id::text = $3)
-  AND ($4::timestamptz IS NULL OR a.created_at >= $4)
-  AND ($5::timestamptz IS NULL OR a.created_at < $5)
-  AND (
-      $6::text IS NULL
-      OR ($6 = 'available'
-          AND a.enabled
-          AND a.osu_session IS NOT NULL
-          AND octet_length(a.osu_session) > 0
-          AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())
-          AND COALESCE(u.used, 0) < a.daily_limit)
-      OR ($6 = 'cooling'
-          AND a.enabled
-          AND a.osu_session IS NOT NULL
-          AND octet_length(a.osu_session) > 0
-          AND a.cooldown_until > now())
-      OR ($6 = 'exhausted'
-          AND a.enabled
-          AND a.osu_session IS NOT NULL
-          AND octet_length(a.osu_session) > 0
-          AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())
-          AND COALESCE(u.used, 0) >= a.daily_limit)
-      OR ($6 = 'disabled' AND NOT a.enabled)
-      OR ($6 = 'missing_session'
-          AND a.enabled
-          AND (a.osu_session IS NULL OR octet_length(a.osu_session) = 0))
-  )
-"#;
-
-const ACCOUNT_STATS_SQL: &str = r#"
-SELECT count(*)::bigint AS total,
-       count(*) FILTER (WHERE state = 'reserved')::bigint AS reserved,
-       count(*) FILTER (WHERE state = 'succeeded')::bigint AS succeeded,
-       count(*) FILTER (WHERE state = 'failed')::bigint AS failed,
-       count(*) FILTER (WHERE state = 'not_sent')::bigint AS not_sent,
-       count(*) FILTER (WHERE state = 'unknown')::bigint AS unknown,
-       COALESCE(sum(bytes) FILTER (WHERE state = 'succeeded'), 0)::bigint AS bytes,
-       max(reserved_at) AS last_reserved_at,
-       max(finished_at) AS last_finished_at,
-       min(reserved_at) FILTER (WHERE state <> 'not_sent') AS oldest_counted_at,
-       (SELECT count(*)::bigint FROM account_rate_events r
-        WHERE r.account_id = $1 AND r.at > now() - interval '1 hour') AS rate_limited_1h
-FROM account_download_events
-WHERE account_id = $1
-  AND reserved_at > now() - interval '24 hours'
-"#;
-
-const DOWNLOAD_EVENT_SELECT: &str = r#"
-SELECT e.id,
-       e.account_id,
-       a.name AS account_name,
-       e.beatmapset_id,
-       e.job_id,
-       e.state,
-       e.probe,
-       e.reserved_at,
-       e.finished_at,
-       e.bytes
-FROM account_download_events e
-LEFT JOIN download_accounts a ON a.id = e.account_id
-"#;
-
-const API_QUERY_SELECT: &str = r#"
-SELECT q.id,
-       q.kind,
-       q.dedup_key,
-       q.job_id,
-       q.set_id,
-       q.beatmap_id,
-       q.state,
-       q.priority,
-       q.requested_at,
-       q.run_after,
-       q.started_at,
-       q.lease_expires_at,
-       q.finished_at,
-       q.known_missing_until,
-       q.result_summary,
-       q.metadata
-FROM api_queries q
-"#;
-
-const API_REQUEST_EVENT_SELECT: &str = r#"
-SELECT e.id,
-       e.query_id,
-       q.kind AS query_kind,
-       e.source,
-       e.state,
-       e.reserved_at,
-       e.finished_at
-FROM api_request_events e
-LEFT JOIN api_queries q ON q.id = e.query_id
-"#;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UsagePagination {
@@ -303,6 +185,23 @@ pub struct DownloadEventInfo {
     pub bytes: Option<i64>,
 }
 
+impl From<DownloadEventRow> for DownloadEventInfo {
+    fn from(row: DownloadEventRow) -> Self {
+        Self {
+            id: row.id,
+            account_id: row.account_id,
+            account_name: row.account_name,
+            beatmapset_id: row.beatmapset_id,
+            job_id: row.job_id,
+            state: row.state,
+            probe: row.probe,
+            reserved_at: row.reserved_at,
+            finished_at: row.finished_at,
+            bytes: row.bytes,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct DownloadEventPage {
     pub items: Vec<DownloadEventInfo>,
@@ -356,6 +255,29 @@ pub struct ApiQueryInfo {
     pub metadata: Value,
 }
 
+impl From<ApiQueryListRow> for ApiQueryInfo {
+    fn from(row: ApiQueryListRow) -> Self {
+        Self {
+            id: row.id,
+            kind: row.kind,
+            dedup_key: row.dedup_key,
+            job_id: row.job_id,
+            set_id: row.set_id,
+            beatmap_id: row.beatmap_id,
+            state: row.state,
+            priority: row.priority,
+            requested_at: row.requested_at,
+            run_after: row.run_after,
+            started_at: row.started_at,
+            lease_expires_at: row.lease_expires_at,
+            finished_at: row.finished_at,
+            known_missing_until: row.known_missing_until,
+            result_summary: row.result_summary,
+            metadata: row.metadata,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ApiQueryPage {
     pub items: Vec<ApiQueryInfo>,
@@ -392,6 +314,20 @@ pub struct ApiRequestEventInfo {
     pub finished_at: Option<OffsetDateTime>,
 }
 
+impl From<ApiRequestEventRow> for ApiRequestEventInfo {
+    fn from(row: ApiRequestEventRow) -> Self {
+        Self {
+            id: row.id,
+            query_id: row.query_id,
+            query_kind: row.query_kind,
+            source: row.source,
+            state: row.state,
+            reserved_at: row.reserved_at,
+            finished_at: row.finished_at,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ApiRequestEventPage {
     pub items: Vec<ApiRequestEventInfo>,
@@ -422,191 +358,6 @@ pub struct CooldownInfo {
     pub remaining_seconds: i64,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
-pub struct CooldownList {
-    pub items: Vec<CooldownInfo>,
-}
-
-#[derive(Debug, FromRow)]
-struct AccountUsageRow {
-    id: i64,
-    name: String,
-    enabled: bool,
-    daily_limit: i32,
-    cooldown_until: Option<OffsetDateTime>,
-    last_selected_at: Option<OffsetDateTime>,
-    session_updated_at: Option<OffsetDateTime>,
-    last_error: Option<String>,
-    created_at: OffsetDateTime,
-    updated_at: OffsetDateTime,
-    has_session: bool,
-    used_24h: i64,
-    last_reserved_at: Option<OffsetDateTime>,
-}
-
-impl AccountUsageRow {
-    fn status(&self, now: OffsetDateTime) -> &'static str {
-        if !self.enabled {
-            "disabled"
-        } else if !self.has_session {
-            "missing_session"
-        } else if self.cooldown_until.is_some_and(|until| until > now) {
-            "cooling"
-        } else if self.used_24h >= i64::from(self.daily_limit) {
-            "exhausted"
-        } else {
-            "available"
-        }
-    }
-
-    fn into_summary(self, now: OffsetDateTime) -> AccountSummary {
-        let used = self.used_24h;
-        let daily_limit = i64::from(self.daily_limit);
-        let status = self.status(now).to_owned();
-        AccountSummary {
-            id: self.id,
-            name: self.name,
-            status,
-            has_session: self.has_session,
-            enabled: self.enabled,
-            daily_limit: self.daily_limit,
-            used,
-            remaining: (daily_limit - used).max(0),
-            usage_ratio: usage_ratio(used, daily_limit),
-            cooldown_until: self.cooldown_until,
-            last_selected_at: self.last_selected_at,
-            last_reserved_at: self.last_reserved_at,
-            session_updated_at: self.session_updated_at,
-            last_error: self.last_error,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-        }
-    }
-}
-
-#[derive(Debug, FromRow)]
-struct AccountStatsRow {
-    total: i64,
-    reserved: i64,
-    succeeded: i64,
-    failed: i64,
-    not_sent: i64,
-    unknown: i64,
-    bytes: i64,
-    last_reserved_at: Option<OffsetDateTime>,
-    last_finished_at: Option<OffsetDateTime>,
-    oldest_counted_at: Option<OffsetDateTime>,
-    rate_limited_1h: i64,
-}
-
-#[derive(Debug, FromRow)]
-struct DownloadEventRow {
-    id: i64,
-    account_id: i64,
-    account_name: Option<String>,
-    beatmapset_id: Option<i64>,
-    job_id: Option<i64>,
-    state: String,
-    probe: bool,
-    reserved_at: OffsetDateTime,
-    finished_at: Option<OffsetDateTime>,
-    bytes: Option<i64>,
-}
-
-impl From<DownloadEventRow> for DownloadEventInfo {
-    fn from(row: DownloadEventRow) -> Self {
-        Self {
-            id: row.id,
-            account_id: row.account_id,
-            account_name: row.account_name,
-            beatmapset_id: row.beatmapset_id,
-            job_id: row.job_id,
-            state: row.state,
-            probe: row.probe,
-            reserved_at: row.reserved_at,
-            finished_at: row.finished_at,
-            bytes: row.bytes,
-        }
-    }
-}
-
-#[derive(Debug, FromRow)]
-struct ApiQueryListRow {
-    id: i64,
-    kind: String,
-    dedup_key: String,
-    job_id: Option<i64>,
-    set_id: Option<i64>,
-    beatmap_id: Option<i64>,
-    state: String,
-    priority: i16,
-    requested_at: OffsetDateTime,
-    run_after: OffsetDateTime,
-    started_at: Option<OffsetDateTime>,
-    lease_expires_at: Option<OffsetDateTime>,
-    finished_at: Option<OffsetDateTime>,
-    known_missing_until: Option<OffsetDateTime>,
-    result_summary: Option<String>,
-    metadata: Value,
-}
-
-impl From<ApiQueryListRow> for ApiQueryInfo {
-    fn from(row: ApiQueryListRow) -> Self {
-        Self {
-            id: row.id,
-            kind: row.kind,
-            dedup_key: row.dedup_key,
-            job_id: row.job_id,
-            set_id: row.set_id,
-            beatmap_id: row.beatmap_id,
-            state: row.state,
-            priority: row.priority,
-            requested_at: row.requested_at,
-            run_after: row.run_after,
-            started_at: row.started_at,
-            lease_expires_at: row.lease_expires_at,
-            finished_at: row.finished_at,
-            known_missing_until: row.known_missing_until,
-            result_summary: row.result_summary,
-            metadata: row.metadata,
-        }
-    }
-}
-
-#[derive(Debug, FromRow)]
-struct ApiRequestEventRow {
-    id: i64,
-    query_id: Option<i64>,
-    query_kind: Option<String>,
-    source: String,
-    state: String,
-    reserved_at: OffsetDateTime,
-    finished_at: Option<OffsetDateTime>,
-}
-
-impl From<ApiRequestEventRow> for ApiRequestEventInfo {
-    fn from(row: ApiRequestEventRow) -> Self {
-        Self {
-            id: row.id,
-            query_id: row.query_id,
-            query_kind: row.query_kind,
-            source: row.source,
-            state: row.state,
-            reserved_at: row.reserved_at,
-            finished_at: row.finished_at,
-        }
-    }
-}
-
-#[derive(Debug, FromRow)]
-struct CooldownRow {
-    scope: String,
-    until: OffsetDateTime,
-    backoff_level: i32,
-    reason: Option<String>,
-    updated_at: OffsetDateTime,
-}
-
 impl From<CooldownRow> for CooldownInfo {
     fn from(row: CooldownRow) -> Self {
         let now = OffsetDateTime::now_utc();
@@ -620,6 +371,49 @@ impl From<CooldownRow> for CooldownInfo {
             active: row.until > now,
             remaining_seconds,
         }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CooldownList {
+    pub items: Vec<CooldownInfo>,
+}
+
+fn account_status(row: &AccountUsageRow, now: OffsetDateTime) -> &'static str {
+    if !row.enabled {
+        "disabled"
+    } else if !row.has_session {
+        "missing_session"
+    } else if row.cooldown_until.is_some_and(|until| until > now) {
+        "cooling"
+    } else if row.used_24h >= i64::from(row.daily_limit) {
+        "exhausted"
+    } else {
+        "available"
+    }
+}
+
+fn account_summary_from_row(row: AccountUsageRow, now: OffsetDateTime) -> AccountSummary {
+    let used = row.used_24h;
+    let daily_limit = i64::from(row.daily_limit);
+    let status = account_status(&row, now).to_owned();
+    AccountSummary {
+        id: row.id,
+        name: row.name,
+        status,
+        has_session: row.has_session,
+        enabled: row.enabled,
+        daily_limit: row.daily_limit,
+        used,
+        remaining: (daily_limit - used).max(0),
+        usage_ratio: usage_ratio(used, daily_limit),
+        cooldown_until: row.cooldown_until,
+        last_selected_at: row.last_selected_at,
+        last_reserved_at: row.last_reserved_at,
+        session_updated_at: row.session_updated_at,
+        last_error: row.last_error,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
     }
 }
 
@@ -709,7 +503,7 @@ pub async fn list_accounts(
     State(state): State<AppState>,
     Query(query): Query<AccountListQuery>,
 ) -> Result<Json<AccountPage>, WebError> {
-    let db = &state.jobs.mirror.db;
+    let pool = &state.jobs.mirror.db.pool;
     validate_range(
         query.created_after,
         query.created_before,
@@ -727,35 +521,25 @@ pub async fn list_accounts(
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let status = normalize_choice(query.status, ACCOUNT_STATUSES, "status")?;
+    let filter = AccountListFilter {
+        id: query.id,
+        enabled: query.enabled,
+        keyword: q,
+        created_after: query.created_after,
+        created_before: query.created_before,
+        status: status.as_deref(),
+    };
 
-    let list_sql = format!(
-        "{ACCOUNT_USAGE_COLUMNS}{ACCOUNT_USAGE_FROM}{ACCOUNT_FILTERS} ORDER BY a.id DESC LIMIT $7 OFFSET $8"
-    );
-    let rows = sqlx::query_as::<_, AccountUsageRow>(&list_sql)
-        .bind(query.id)
-        .bind(query.enabled)
-        .bind(q)
-        .bind(query.created_after)
-        .bind(query.created_before)
-        .bind(status.as_deref())
-        .bind(i64::from(page_size))
-        .bind(offset)
-        .fetch_all(&db.pool)
-        .await?;
-
-    let count_sql = format!("SELECT count(*)::bigint {ACCOUNT_USAGE_FROM}{ACCOUNT_FILTERS}");
-    let total = sqlx::query_scalar::<_, i64>(&count_sql)
-        .bind(query.id)
-        .bind(query.enabled)
-        .bind(q)
-        .bind(query.created_after)
-        .bind(query.created_before)
-        .bind(status.as_deref())
-        .fetch_one(&db.pool)
-        .await?;
+    let (rows, total) = tokio::try_join!(
+        usage_mapper::list_accounts(pool, &filter, i64::from(page_size), offset),
+        usage_mapper::count_accounts(pool, &filter),
+    )?;
 
     let now = OffsetDateTime::now_utc();
-    let items = rows.into_iter().map(|row| row.into_summary(now)).collect();
+    let items = rows
+        .into_iter()
+        .map(|row| account_summary_from_row(row, now))
+        .collect();
     let total_pages = if total <= 0 {
         0
     } else {
@@ -789,20 +573,15 @@ pub async fn get_account(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<AccountDetail>, WebError> {
-    let db = &state.jobs.mirror.db;
-    let detail_sql = format!("{ACCOUNT_USAGE_COLUMNS}{ACCOUNT_USAGE_FROM} WHERE a.id = $1");
-    let row = sqlx::query_as::<_, AccountUsageRow>(&detail_sql)
-        .bind(id)
-        .fetch_optional(&db.pool)
-        .await?
-        .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
-    let stats = sqlx::query_as::<_, AccountStatsRow>(ACCOUNT_STATS_SQL)
-        .bind(id)
-        .fetch_one(&db.pool)
-        .await?;
+    let pool = &state.jobs.mirror.db.pool;
+    let (row, stats) = tokio::try_join!(
+        usage_mapper::find_account_usage(pool, id),
+        usage_mapper::fetch_account_stats(pool, id),
+    )?;
+    let row = row.ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
 
     let now = OffsetDateTime::now_utc();
-    let account = row.into_summary(now);
+    let account = account_summary_from_row(row, now);
     let daily_limit_i32 = account.daily_limit;
     let daily_limit = i64::from(daily_limit_i32);
     let used = account.used;
@@ -876,31 +655,18 @@ pub async fn list_download_events(
     let state_filter = normalize_choice(query.state, DOWNLOAD_EVENT_STATES, "state")?;
     let limit = normalize_limit(query.limit)?;
     let fetch = i64::from(limit) + 1;
-    let sql = format!(
-        "{DOWNLOAD_EVENT_SELECT}
-         WHERE ($1::bigint IS NULL OR e.id < $1)
-           AND ($2::bigint IS NULL OR e.account_id = $2)
-           AND ($3::bigint IS NULL OR e.beatmapset_id = $3)
-           AND ($4::bigint IS NULL OR e.job_id = $4)
-           AND ($5::text IS NULL OR e.state = $5)
-           AND ($6::boolean IS NULL OR e.probe = $6)
-           AND ($7::timestamptz IS NULL OR e.reserved_at >= $7)
-           AND ($8::timestamptz IS NULL OR e.reserved_at < $8)
-         ORDER BY e.id DESC
-         LIMIT $9"
-    );
-    let mut rows = sqlx::query_as::<_, DownloadEventRow>(&sql)
-        .bind(query.cursor)
-        .bind(query.account_id)
-        .bind(query.beatmapset_id)
-        .bind(query.job_id)
-        .bind(state_filter.as_deref())
-        .bind(query.probe)
-        .bind(query.since)
-        .bind(query.until)
-        .bind(fetch)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = DownloadEventFilter {
+        cursor: query.cursor,
+        account_id: query.account_id,
+        beatmapset_id: query.beatmapset_id,
+        job_id: query.job_id,
+        state: state_filter.as_deref(),
+        probe: query.probe,
+        since: query.since,
+        until: query.until,
+    };
+    let mut rows =
+        usage_mapper::list_download_events(&state.jobs.mirror.db.pool, &filter, fetch).await?;
     let has_more = truncate_page(&mut rows, limit);
     let pagination = cursor_pagination(&rows, limit, has_more, |row| row.id);
     let items = rows.into_iter().map(DownloadEventInfo::from).collect();
@@ -924,10 +690,7 @@ pub async fn get_download_event(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<DownloadEventInfo>, WebError> {
-    let sql = format!("{DOWNLOAD_EVENT_SELECT} WHERE e.id = $1");
-    let row = sqlx::query_as::<_, DownloadEventRow>(&sql)
-        .bind(id)
-        .fetch_optional(&state.jobs.mirror.db.pool)
+    let row = usage_mapper::find_download_event(&state.jobs.mirror.db.pool, id)
         .await?
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     Ok(Json(DownloadEventInfo::from(row)))
@@ -955,33 +718,19 @@ pub async fn list_api_queries(
     let state_filter = normalize_choice(query.state, API_QUERY_STATES, "state")?;
     let limit = normalize_limit(query.limit)?;
     let fetch = i64::from(limit) + 1;
-    let sql = format!(
-        "{API_QUERY_SELECT}
-         WHERE ($1::bigint IS NULL OR q.id < $1)
-           AND ($2::text IS NULL OR q.kind = $2)
-           AND ($3::text IS NULL OR q.state = $3)
-           AND ($4::bigint IS NULL OR q.job_id = $4)
-           AND ($5::bigint IS NULL OR q.set_id = $5)
-           AND ($6::bigint IS NULL OR q.beatmap_id = $6)
-           AND ($7::text IS NULL OR q.dedup_key = $7)
-           AND ($8::timestamptz IS NULL OR q.requested_at >= $8)
-           AND ($9::timestamptz IS NULL OR q.requested_at < $9)
-         ORDER BY q.id DESC
-         LIMIT $10"
-    );
-    let mut rows = sqlx::query_as::<_, ApiQueryListRow>(&sql)
-        .bind(query.cursor)
-        .bind(kind_filter.as_deref())
-        .bind(state_filter.as_deref())
-        .bind(query.job_id)
-        .bind(query.set_id)
-        .bind(query.beatmap_id)
-        .bind(query.dedup_key.as_deref())
-        .bind(query.since)
-        .bind(query.until)
-        .bind(fetch)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = ApiQueryFilter {
+        cursor: query.cursor,
+        kind: kind_filter.as_deref(),
+        state: state_filter.as_deref(),
+        job_id: query.job_id,
+        set_id: query.set_id,
+        beatmap_id: query.beatmap_id,
+        dedup_key: query.dedup_key.as_deref(),
+        since: query.since,
+        until: query.until,
+    };
+    let mut rows =
+        usage_mapper::list_api_queries(&state.jobs.mirror.db.pool, &filter, fetch).await?;
     let has_more = truncate_page(&mut rows, limit);
     let pagination = cursor_pagination(&rows, limit, has_more, |row| row.id);
     let items = rows.into_iter().map(ApiQueryInfo::from).collect();
@@ -1005,10 +754,7 @@ pub async fn get_api_query(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<ApiQueryInfo>, WebError> {
-    let sql = format!("{API_QUERY_SELECT} WHERE q.id = $1");
-    let row = sqlx::query_as::<_, ApiQueryListRow>(&sql)
-        .bind(id)
-        .fetch_optional(&state.jobs.mirror.db.pool)
+    let row = usage_mapper::find_api_query(&state.jobs.mirror.db.pool, id)
         .await?
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     Ok(Json(ApiQueryInfo::from(row)))
@@ -1036,27 +782,16 @@ pub async fn list_api_request_events(
     let state_filter = normalize_choice(query.state, API_EVENT_STATES, "state")?;
     let limit = normalize_limit(query.limit)?;
     let fetch = i64::from(limit) + 1;
-    let sql = format!(
-        "{API_REQUEST_EVENT_SELECT}
-         WHERE ($1::bigint IS NULL OR e.id < $1)
-           AND ($2::bigint IS NULL OR e.query_id = $2)
-           AND ($3::text IS NULL OR e.source = $3)
-           AND ($4::text IS NULL OR e.state = $4)
-           AND ($5::timestamptz IS NULL OR e.reserved_at >= $5)
-           AND ($6::timestamptz IS NULL OR e.reserved_at < $6)
-         ORDER BY e.id DESC
-         LIMIT $7"
-    );
-    let mut rows = sqlx::query_as::<_, ApiRequestEventRow>(&sql)
-        .bind(query.cursor)
-        .bind(query.query_id)
-        .bind(source_filter.as_deref())
-        .bind(state_filter.as_deref())
-        .bind(query.since)
-        .bind(query.until)
-        .bind(fetch)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = ApiRequestEventFilter {
+        cursor: query.cursor,
+        query_id: query.query_id,
+        source: source_filter.as_deref(),
+        state: state_filter.as_deref(),
+        since: query.since,
+        until: query.until,
+    };
+    let mut rows =
+        usage_mapper::list_api_request_events(&state.jobs.mirror.db.pool, &filter, fetch).await?;
     let has_more = truncate_page(&mut rows, limit);
     let pagination = cursor_pagination(&rows, limit, has_more, |row| row.id);
     let items = rows.into_iter().map(ApiRequestEventInfo::from).collect();
@@ -1080,22 +815,13 @@ pub async fn list_cooldowns(
     State(state): State<AppState>,
     Query(query): Query<CooldownListQuery>,
 ) -> Result<Json<CooldownList>, WebError> {
-    let sql = r#"
-        SELECT scope, until, backoff_level, reason, updated_at
-        FROM service_cooldowns
-        WHERE ($1::text IS NULL OR scope = $1)
-          AND ($2::boolean IS NULL OR (until > now()) = $2)
-          AND ($3::timestamptz IS NULL OR until >= $3)
-          AND ($4::timestamptz IS NULL OR updated_at >= $4)
-        ORDER BY until DESC, scope
-    "#;
-    let rows = sqlx::query_as::<_, CooldownRow>(sql)
-        .bind(query.scope.as_deref())
-        .bind(query.active)
-        .bind(query.until_after)
-        .bind(query.updated_since)
-        .fetch_all(&state.jobs.mirror.db.pool)
-        .await?;
+    let filter = CooldownFilter {
+        scope: query.scope.as_deref(),
+        active: query.active,
+        until_after: query.until_after,
+        updated_since: query.updated_since,
+    };
+    let rows = usage_mapper::list_cooldowns(&state.jobs.mirror.db.pool, &filter).await?;
     Ok(Json(CooldownList {
         items: rows.into_iter().map(CooldownInfo::from).collect(),
     }))

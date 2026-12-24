@@ -35,16 +35,16 @@ time = { version = "0.3", features = ["macros", "serde-well-known", "local-offse
 
 # 服务器
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "trace"] }
 governor = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 rust-embed = "8"
 mime_guess = "2"
-utoipa = { version = "5", features = ["time", "uuid"] }
-utoipa-axum = "0.2"
+utoipa = { version = "6", features = ["time", "uuid"] }
+utoipa-axum = "0.3"
 
 # 数据库
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "time", "macros", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "time", "macros", "json"] }
 
 config = { version = "=0.15.19", default-features = false, features = ["toml"] }
 serde = { version = "=1.0.228", features = ["derive"] }
@@ -56,5 +56,7 @@ sha2 = "=0.10.9"
 md-5 = "=0.10.6"
 image = { version = "0.25.5", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 
-# osu api
-rosu-v2 = { git = "https://github.com/MaxOhn/rosu-v2", branch = "lazer", default-features = false, features = ["cache", "macros", "aws-lc-rs"] }
+# osu
+rosu-v2 = { git = "https://github.com/MaxOhn/rosu-v2", branch = "lazer", default-features = false, features = ["serialize", "cache", "macros", "aws-lc-rs"] }
+rosu-pp = "=4.0.1"
+rosu-mods = { version = "=0.4.1", features = ["serde"] }

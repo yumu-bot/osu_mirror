@@ -5,6 +5,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::{
+    entity::search::Card,
+    mapper::search::{self as search_mapper, SearchParams},
+};
+
 use super::{AppState, error::WebError};
 
 #[derive(Deserialize, IntoParams)]
@@ -14,26 +19,27 @@ pub(super) struct SearchQuery {
     mode: Option<i16>,
     page: Option<u32>,
     bid: Option<u32>,
-}
-
-#[derive(Serialize, sqlx::FromRow, ToSchema)]
-pub(super) struct Card {
-    sid: i64,
-    title: String,
-    artist: String,
-    creator: String,
-    bid: i64,
-    mode: i16,
-    difficulty: String,
-    difficulty_count: i64,
-    has_background: bool,
-    has_video: bool,
+    min_stars: Option<f64>,
+    max_stars: Option<f64>,
+    min_length: Option<f64>,
+    max_length: Option<f64>,
+    min_bpm: Option<f64>,
+    max_bpm: Option<f64>,
+    min_ar: Option<f64>,
+    max_ar: Option<f64>,
+    min_cs: Option<f64>,
+    max_cs: Option<f64>,
+    min_od: Option<f64>,
+    max_od: Option<f64>,
+    min_hp: Option<f64>,
+    max_hp: Option<f64>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct SearchResults {
     items: Vec<Card>,
     has_more: bool,
+    total: i64,
 }
 
 #[utoipa::path(get, path = "/api/beatmapsets", tag = "public", params(SearchQuery),
@@ -58,41 +64,48 @@ pub(super) async fn search(
         .ok()
         .filter(|&id| id != 0 && !q.starts_with('+'))
         .map(i64::from);
-    let mut items = sqlx::query_as::<_, Card>(
-        r#"SELECT s.official_set_id AS sid, coalesce(s.title_override, s.title) AS title,
-                  coalesce(s.artist_override, s.artist) AS artist,
-                  coalesce(s.creator_override, s.creator) AS creator,
-                  b.beatmap_id AS bid, b.mode, b.difficulty, b.has_background,
-                  (SELECT count(*) FROM beatmaps WHERE set_id = s.id AND active) AS difficulty_count,
-                  EXISTS(SELECT 1 FROM beatmaps WHERE set_id = s.id AND active AND video_path IS NOT NULL) AS has_video
-           FROM beatmapsets s
-           JOIN LATERAL (
-               SELECT beatmap_id, mode, difficulty, background_path IS NOT NULL AS has_background
-               FROM beatmaps WHERE set_id = s.id AND active
-                 AND ($2::smallint IS NULL OR mode = $2)
-                 AND ($3::bigint IS NULL OR beatmap_id = $3)
-               ORDER BY (beatmap_id = $6::bigint) DESC, has_background DESC, beatmap_id LIMIT 1
-           ) b ON true
-           WHERE s.ready AND s.disabled_at IS NULL
-             AND ($3::bigint IS NULL OR s.id = (SELECT set_id FROM beatmaps WHERE beatmap_id = $3))
-             AND ($1 = '' OR s.official_set_id = $6
-                  OR s.id = (SELECT set_id FROM beatmaps WHERE beatmap_id = $6 AND active
-                             AND ($2 IS NULL OR mode = $2))
-                  OR strpos(lower(coalesce(s.title_override, s.title)), lower($1)) > 0
-                  OR strpos(lower(coalesce(s.artist_override, s.artist)), lower($1)) > 0
-                  OR strpos(lower(coalesce(s.creator_override, s.creator)), lower($1)) > 0)
-           ORDER BY CASE WHEN b.beatmap_id = $6 THEN 0 WHEN s.official_set_id = $6 THEN 1 ELSE 2 END,
-                    s.updated_at DESC, s.id DESC LIMIT $4 OFFSET $5"#,
-    )
-    .bind(q)
-    .bind(query.mode)
-    .bind(query.bid.map(i64::from))
-    .bind(PAGE_SIZE as i64 + 1)
-    .bind(i64::from(page - 1) * PAGE_SIZE as i64)
-    .bind(numeric_id)
-    .fetch_all(&state.jobs.mirror.db.pool)
-    .await?;
-    let has_more = items.len() > PAGE_SIZE;
-    items.truncate(PAGE_SIZE);
-    Ok(Json(SearchResults { items, has_more }))
+    let ranges = [
+        (query.min_stars, query.max_stars),
+        (query.min_length, query.max_length),
+        (query.min_bpm, query.max_bpm),
+        (query.min_ar, query.max_ar),
+        (query.min_cs, query.max_cs),
+        (query.min_od, query.max_od),
+        (query.min_hp, query.max_hp),
+    ];
+    if ranges.iter().any(|&(lo, hi)| {
+        lo.is_some_and(|v| !v.is_finite())
+            || hi.is_some_and(|v| !v.is_finite())
+            || lo.zip(hi).is_some_and(|(a, b)| a > b)
+    }) {
+        return Err(WebError::BadRequest("invalid search range".into()));
+    }
+    let mut pattern = String::with_capacity(q.len() + 2);
+    pattern.push('%');
+    for ch in q.chars() {
+        if matches!(ch, '!' | '%' | '_') {
+            pattern.push('!');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    let offset = i64::from(page - 1) * PAGE_SIZE as i64;
+    let params = SearchParams {
+        query: q,
+        mode: query.mode,
+        bid: query.bid.map(i64::from),
+        limit: PAGE_SIZE as i64,
+        offset,
+        numeric_id,
+        pattern: &pattern,
+        ranges,
+        algorithm: super::stars::ALGORITHM,
+    };
+    let (total, items) =
+        search_mapper::search_beatmapsets(&state.jobs.mirror.db.pool, &params).await?;
+    Ok(Json(SearchResults {
+        items,
+        total,
+        has_more: offset + (PAGE_SIZE as i64) < total,
+    }))
 }

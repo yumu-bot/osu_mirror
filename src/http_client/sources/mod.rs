@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 mod mirror;
 mod official;
 pub use mirror::SimpleMirrorSource;
-pub use official::OfficialSource;
+pub use official::{OfficialSource, OfficialTransportCache};
 
 #[derive(Debug, Clone, Copy)]
 pub struct SourceCapabilities {

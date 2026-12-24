@@ -5,12 +5,18 @@ pub mod model;
 mod official_accounts;
 mod worker;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use time::{Duration, OffsetDateTime};
 use tokio_util::sync::CancellationToken;
 
-use crate::{config::Config, db::*, mirror::Mirror, osu_api::OsuApi};
+use crate::{
+    config::Config,
+    db::*,
+    http_client::{DownloaderConfig, HttpTransport, OfficialTransportCache},
+    mirror::Mirror,
+    osu_api::OsuApi,
+};
 use error::JobsError;
 
 pub struct Jobs {
@@ -18,16 +24,30 @@ pub struct Jobs {
     pub config: &'static Config,
     pub api: Arc<OsuApi>,
     download_slots: Arc<tokio::sync::Semaphore>,
+    official_transports: Arc<OfficialTransportCache>,
+    shared_transport: OnceLock<HttpTransport>,
 }
 
 impl Jobs {
     pub fn new(mirror: Mirror, config: &'static Config, api: OsuApi) -> Self {
         Self {
             download_slots: Arc::new(tokio::sync::Semaphore::new(config.downloader.concurrency)),
+            official_transports: Arc::new(OfficialTransportCache::new()),
+            shared_transport: OnceLock::new(),
             mirror,
             config,
             api: Arc::new(api),
         }
+    }
+
+    pub(super) fn shared_transport(&self) -> Result<HttpTransport, JobsError> {
+        if let Some(transport) = self.shared_transport.get() {
+            return Ok(transport.clone());
+        }
+        let transport = HttpTransport::new(DownloaderConfig::default())
+            .map_err(|_| JobsError::Invalid("downloader initialization failed".into()))?;
+        let _ = self.shared_transport.set(transport.clone());
+        Ok(self.shared_transport.get().cloned().unwrap_or(transport))
     }
 
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) -> Result<(), JobsError> {
@@ -115,21 +135,10 @@ impl Jobs {
             tokio::select! { _ = stop.cancelled() => return Ok(()), _ = interval.tick() => {} }
             self.mirror.db.expire_jobs().await?;
             self.mirror.db.wake_due_workers().await?;
-            for set in self
-                .mirror
+            self.mirror
                 .db
-                .list_due_checks(OffsetDateTime::now_utc(), 100)
-                .await?
-            {
-                let mut spec = JobSpec::new(
-                    JobKind::CheckUpdate,
-                    format!("check:{}", set.official_set_id),
-                    Some(set.id),
-                );
-                spec.metadata =
-                    serde_json::json!({"official_set_id":set.official_set_id,"admin":false});
-                self.mirror.db.enqueue_job(&spec).await?;
-            }
+                .enqueue_due_check_jobs(OffsetDateTime::now_utc(), 100)
+                .await?;
             if OffsetDateTime::now_utc() >= next_cleanup {
                 self.mirror
                     .db

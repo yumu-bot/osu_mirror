@@ -73,8 +73,8 @@ impl Db {
         }
 
         // 只锁定选中的一个候选, 避免并发事务同时锁住多个可用账号
-        let account = sqlx::query_as::<_, AccountRow>(
-            "SELECT a.* FROM download_accounts a
+        let account = sqlx::query_as::<_, (i64, String, i64, Option<SessionBytes>)>(
+            "SELECT a.id, a.name, a.session_rev, a.osu_session FROM download_accounts a
              CROSS JOIN LATERAL (
                  SELECT count(*) AS used FROM account_download_events e
                  WHERE e.account_id = a.id AND e.reserved_at > $1 AND e.state <> 'not_sent'
@@ -92,32 +92,15 @@ impl Db {
         .fetch_optional(&mut *tx)
         .await?;
 
-        let Some(account) = account else {
+        let Some((account_id, name, session_rev, osu_session)) = account else {
             // 撤销 is_probe 先行延后的冷却, 避免空等 probe_lease
             tx.rollback().await?;
             return Ok(None);
         };
 
-        let (used,) = sqlx::query_as::<_, (i64,)>(
-            "SELECT count(*) FROM account_download_events
-             WHERE account_id = $1 AND reserved_at > $2 AND state <> 'not_sent'",
-        )
-        .bind(account.id)
-        .bind(cutoff)
-        .fetch_one(&mut *tx)
-        .await?;
-        if used >= i64::from(account.daily_limit) {
+        let Some(session) = osu_session.filter(|session| !session.is_empty()) else {
             tx.rollback().await?;
-            return Ok(None);
-        }
-
-        let Some(session) = account
-            .osu_session
-            .clone()
-            .filter(|session| !session.is_empty())
-        else {
-            tx.rollback().await?;
-            return Err(DbError::AccountNotFound(account.id));
+            return Err(DbError::AccountNotFound(account_id));
         };
 
         let (event_id,) = sqlx::query_as::<_, (i64,)>(
@@ -125,23 +108,23 @@ impl Db {
              VALUES ($1, $2, $3, 'reserved', $4)
              RETURNING id",
         )
-        .bind(account.id)
+        .bind(account_id)
         .bind(beatmapset_id)
         .bind(job.job_id)
         .bind(is_probe)
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query("UPDATE download_accounts SET last_selected_at = now() WHERE id = $1")
-            .bind(account.id)
+            .bind(account_id)
             .execute(&mut *tx)
             .await?;
 
         tx.commit().await?;
         Ok(Some(AccountSlot {
             event_id,
-            account_id: account.id,
-            name: account.name,
-            session_rev: account.session_rev,
+            account_id,
+            name,
+            session_rev,
             session,
             is_probe,
         }))

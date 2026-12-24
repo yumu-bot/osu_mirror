@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fmt::Write,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -7,9 +8,9 @@ use std::{
 use reqwest::{StatusCode, header};
 use rosu_v2::{
     Osu, OsuResult,
-    model::beatmap::{Beatmap, BeatmapExtended, BeatmapsetExtended},
+    model::beatmap::{BeatmapExtended, BeatmapsetExtended},
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
 
 use crate::config::OsuApiConfig;
@@ -146,6 +147,79 @@ pub struct UserBeatmapsetsResult {
     pub incomplete_reason: Option<IncompleteReason>,
 }
 
+#[derive(Deserialize)]
+struct BatchResponse {
+    beatmaps: Vec<BatchBeatmap>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct BatchBeatmap {
+    pub id: u32,
+    pub beatmapset_id: u32,
+    pub checksum: Option<String>,
+    pub beatmapset: Option<BatchBeatmapset>,
+    pub version: String,
+    pub mode: String,
+    pub status: String,
+    pub user_id: u32,
+    pub difficulty_rating: f64,
+    pub total_length: u32,
+    pub hit_length: Option<u32>,
+    pub max_combo: Option<u32>,
+    pub bpm: Option<f64>,
+    pub ar: Option<f64>,
+    pub cs: Option<f64>,
+    pub accuracy: Option<f64>,
+    pub drain: Option<f64>,
+    pub count_circles: Option<u32>,
+    pub count_sliders: Option<u32>,
+    pub count_spinners: Option<u32>,
+    pub playcount: Option<u64>,
+    pub passcount: Option<u64>,
+    pub lazer_only: Option<bool>,
+    pub convert: Option<bool>,
+    pub is_scoreable: Option<bool>,
+    pub last_updated: Option<String>,
+    pub owners: Option<Vec<BatchOwner>>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct BatchOwner {
+    pub id: u32,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct BatchBeatmapset {
+    pub id: u32,
+    pub title: String,
+    pub title_unicode: Option<String>,
+    pub artist: String,
+    pub artist_unicode: Option<String>,
+    pub creator: String,
+    pub user_id: u32,
+    pub status: String,
+    pub source: Option<String>,
+    pub tags: Option<String>,
+    pub genre_id: Option<u32>,
+    pub language_id: Option<u32>,
+    pub bpm: Option<f64>,
+    pub rating: Option<f64>,
+    pub play_count: Option<u64>,
+    pub favourite_count: Option<u64>,
+    pub video: bool,
+    pub storyboard: Option<bool>,
+    pub nsfw: Option<bool>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_updated: Option<OffsetDateTime>,
+    pub ranked_date: Option<String>,
+    pub submitted_date: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ApiUserProfile {
     id: u32,
@@ -214,15 +288,18 @@ struct ApiAuthoredBeatmapset {
 
 /// 封装 osu! 官方 API v2 客户端 (基于 rosu-v2 OAuth2 Client Credentials `public` 授权范围).
 pub struct OsuApi {
+    cache: cache::Writer,
     client: Osu,
     http: reqwest::Client,
     cooldown_until: Mutex<Option<Instant>>,
     default_retry_after: Duration,
 }
 
+pub(crate) mod cache;
+
 impl OsuApi {
     /// 初始化官方 API 客户端并获取初始 Client Credentials 访问令牌.
-    pub async fn new(config: &OsuApiConfig) -> anyhow::Result<Self> {
+    pub async fn new(config: &OsuApiConfig, pool: sqlx::PgPool) -> anyhow::Result<Self> {
         let timeout = Duration::from_secs(config.timeout_seconds);
         let client = Osu::builder()
             .client_id(config.client_id)
@@ -242,6 +319,7 @@ impl OsuApi {
         Ok(Self {
             client,
             http,
+            cache: cache::Writer::new(pool),
             cooldown_until: Mutex::new(None),
             default_retry_after: Duration::from_secs(
                 config
@@ -252,18 +330,26 @@ impl OsuApi {
     }
 
     pub(crate) async fn beatmap(&self, id: u32) -> OsuResult<BeatmapExtended> {
-        self.client.beatmap().map_id(id).await
+        let result = self.client.beatmap().map_id(id).await?;
+        self.cache.submit("bid", &result);
+        Ok(result)
     }
 
     pub(crate) async fn beatmapset(&self, id: u32) -> OsuResult<BeatmapsetExtended> {
-        self.client.beatmapset(id).await
+        let result = self.client.beatmapset(id).await?;
+        self.cache.submit("sid", &result);
+        Ok(result)
     }
 
-    pub(crate) async fn beatmapsets<T: IntoIterator<Item = u32>>(
-        &self,
-        id: T,
-    ) -> OsuResult<Vec<Beatmap>> {
-        self.client.beatmaps(id).await
+    pub(crate) async fn beatmaps(&self, ids: &[u32]) -> Result<Vec<BatchBeatmap>, UserApiError> {
+        let mut path = String::with_capacity("beatmaps".len() + ids.len() * 21);
+        path.push_str("beatmaps?");
+        for id in ids.iter() {
+            _ = write!(path, "ids%5B%5D={id}&");
+        }
+        let response: BatchResponse = self.get_json(&path).await?;
+        self.cache.submit("bid", &response.beatmaps);
+        Ok(response.beatmaps)
     }
 
     /// 查询指定用户在某模式下的前 `limit` 条公开最佳成绩 (BP), 并按 SID 首次出现顺序去重.
@@ -443,7 +529,7 @@ impl OsuApi {
             .send()
             .await
             .map_err(|err| {
-                tracing::warn!(error = %err, "osu! user API request failed");
+                tracing::warn!(error = %err, "osu! API request failed");
                 UserApiError::Unavailable { retry_after: None }
             })?;
 
@@ -451,11 +537,11 @@ impl OsuApi {
         match status {
             StatusCode::OK => {
                 let bytes = response.bytes().await.map_err(|err| {
-                    tracing::warn!(error = %err, "osu! user API response read failed");
+                    tracing::warn!(error = %err, "osu! API response read failed");
                     UserApiError::Unavailable { retry_after: None }
                 })?;
                 serde_json::from_slice::<T>(&bytes).map_err(|err| {
-                    tracing::warn!(error = %err, "osu! user API response decode failed");
+                    tracing::warn!(error = %err, "osu! API response decode failed");
                     UserApiError::Unavailable { retry_after: None }
                 })
             }
@@ -466,7 +552,7 @@ impl OsuApi {
                 self.record_cooldown(retry_after);
                 tracing::warn!(
                     retry_after_seconds = retry_after.as_secs(),
-                    "osu! user API rate limited (429)"
+                    "osu! API rate limited (429)"
                 );
                 Err(UserApiError::RateLimited { retry_after })
             }
@@ -476,7 +562,7 @@ impl OsuApi {
                 self.record_cooldown(retry_after);
                 tracing::warn!(
                     retry_after_seconds = retry_after.as_secs(),
-                    "osu! user API unavailable (503)"
+                    "osu! API unavailable (503)"
                 );
                 Err(UserApiError::Unavailable {
                     retry_after: Some(retry_after),
@@ -484,10 +570,7 @@ impl OsuApi {
             }
             other => {
                 let retry_after = parse_retry_after(response.headers());
-                tracing::warn!(
-                    status = other.as_u16(),
-                    "osu! user API returned error status"
-                );
+                tracing::warn!(status = other.as_u16(), "osu! API returned error status");
                 Err(UserApiError::Unavailable { retry_after })
             }
         }

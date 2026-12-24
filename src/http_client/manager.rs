@@ -16,6 +16,7 @@ pub struct DownloadManagerBuilder {
     mirrors: Vec<(Arc<dyn DownloadSource>, SourcePolicy)>,
     strategy: BalanceStrategy,
     config: DownloaderConfig,
+    transport: Option<HttpTransport>,
     state_store: Arc<dyn SourceStateStore>,
 }
 impl Default for DownloadManagerBuilder {
@@ -25,6 +26,7 @@ impl Default for DownloadManagerBuilder {
             mirrors: Vec::new(),
             strategy: BalanceStrategy::default(),
             config: DownloaderConfig::default(),
+            transport: None,
             state_store: Arc::new(NoopStateStore),
         }
     }
@@ -53,8 +55,15 @@ impl DownloadManagerBuilder {
         self.config = config;
         self
     }
+    pub(crate) fn with_transport(mut self, transport: HttpTransport) -> Self {
+        self.transport = Some(transport);
+        self
+    }
     pub fn build(self) -> Result<DownloadManager, DownloadError> {
-        let transport = HttpTransport::new(self.config)?;
+        let transport = match self.transport {
+            Some(transport) => transport,
+            None => HttpTransport::new(self.config)?,
+        };
         let mut ids = std::collections::HashSet::new();
         if let Some((source, _)) = &self.official {
             if source.id().is_empty() {
@@ -92,7 +101,7 @@ impl DownloadManager {
         if req.options.cancellation.is_cancelled() {
             return Err(failure("", DownloadError::Cancelled));
         }
-        let mut tried = std::collections::HashSet::new();
+        let mut tried: Option<&str> = None;
         let mut last = None;
         if let Some(token) = req.resume.take() {
             let entry = self
@@ -106,7 +115,7 @@ impl DownloadManager {
             if let Some(entry) = entry
                 && let Some(_permit) = entry.limiter.try_acquire()
             {
-                tried.insert(entry.source.id().to_owned());
+                tried = Some(entry.source.id());
                 let resume = if entry.source.capabilities().supports_range {
                     Some(token.state)
                 } else {
@@ -126,14 +135,13 @@ impl DownloadManager {
                 }
             }
         }
-        let entries = self
+        for entry in self
             .official
             .iter()
             .cloned()
             .chain(self.mirrors.ordered_entries())
-            .collect::<Vec<_>>();
-        for entry in entries {
-            if tried.contains(entry.source.id())
+        {
+            if tried == Some(entry.source.id())
                 || (req.no_video && !entry.source.capabilities().supports_no_video)
             {
                 continue;

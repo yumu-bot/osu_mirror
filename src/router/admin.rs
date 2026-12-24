@@ -149,9 +149,12 @@ pub async fn patch_beatmapset(
             },
         )
         .await?;
-    audit(&state, "patch_set", "beatmapset", Some(row.id)).await;
-    let beatmaps = db.set_beatmaps(row.id).await?;
-    Ok(Json(AdminBeatmapsetInfo::from_rows(&patched, &beatmaps)))
+    let ((), beatmaps) = tokio::join!(
+        audit(&state, "patch_set", "beatmapset", Some(row.id)),
+        db.set_beatmaps(row.id)
+    );
+    let beatmaps = beatmaps?;
+    Ok(Json(AdminBeatmapsetInfo::from_rows(patched, beatmaps)))
 }
 
 /// 禁用或永久删除指定谱面集.
@@ -209,9 +212,12 @@ pub async fn restore_beatmapset(
         return Err(WebError::not_found(MissingReason::Missing));
     };
     let restored = db.restore_set(row.id).await?;
-    audit(&state, "restore_set", "beatmapset", Some(row.id)).await;
-    let beatmaps = db.set_beatmaps(row.id).await?;
-    Ok(Json(AdminBeatmapsetInfo::from_rows(&restored, &beatmaps)))
+    let ((), beatmaps) = tokio::join!(
+        audit(&state, "restore_set", "beatmapset", Some(row.id)),
+        db.set_beatmaps(row.id)
+    );
+    let beatmaps = beatmaps?;
+    Ok(Json(AdminBeatmapsetInfo::from_rows(restored, beatmaps)))
 }
 
 /// 提交指定谱面集的更新检查任务.
@@ -441,7 +447,7 @@ pub async fn create_account(
         .create_account(&body.name, body.session.as_bytes(), body.daily_limit)
         .await?;
     audit(&state, "account_create", "account", Some(row.id)).await;
-    Ok((StatusCode::CREATED, Json(AccountInfo::from_row(&row))))
+    Ok((StatusCode::CREATED, Json(AccountInfo::from_row(row))))
 }
 
 /// 修改下载账号的会话凭据, 每日下载限额或启用状态.
@@ -487,7 +493,7 @@ pub async fn update_account(
         .await?
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     audit(&state, "account_update", "account", Some(row.id)).await;
-    Ok(Json(AccountInfo::from_row(&row)))
+    Ok(Json(AccountInfo::from_row(row)))
 }
 
 /// 删除指定下载账号.
@@ -560,7 +566,7 @@ pub async fn get_cleanup(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<CleanupJobStatus>, WebError> {
-    let row = state
+    let mut row = state
         .jobs
         .mirror
         .db
@@ -570,8 +576,8 @@ pub async fn get_cleanup(
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
     let report = row
         .metadata
-        .get("cleanup_report")
-        .cloned()
+        .as_object_mut()
+        .and_then(|obj| obj.remove("cleanup_report"))
         .and_then(|v| serde_json::from_value::<CleanupReport>(v).ok());
     Ok(Json(CleanupJobStatus {
         job_id: row.id,

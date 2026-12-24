@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
@@ -24,16 +26,6 @@ async fn upsert_set_stub(
     .fetch_one(&mut **tx)
     .await?;
     Ok(row)
-}
-
-/// 任务必须绑定内部 set id; disabled set 不创建任务.
-fn bound_spec(spec: &JobSpec, row: &BeatmapsetRow) -> Result<JobSpec, DbError> {
-    if row.disabled_at.is_some() {
-        return Err(DbError::SetDisabled(row.id));
-    }
-    let mut spec = spec.clone();
-    spec.beatmapset_id = Some(row.id);
-    Ok(spec)
 }
 
 impl Db {
@@ -134,9 +126,10 @@ impl Db {
     ) -> Result<(BeatmapsetRow, EnqueueOutcome), DbError> {
         let mut tx = self.pool.begin().await?;
         let row = upsert_set_stub(&mut tx, official_set_id, SetSource::Upload).await?;
-        let outcome = self
-            .enqueue_job_in_tx(&mut tx, &bound_spec(spec, &row)?)
-            .await?;
+        if row.disabled_at.is_some() {
+            return Err(DbError::SetDisabled(row.id));
+        }
+        let outcome = self.enqueue_job_in_tx(&mut tx, spec, Some(row.id)).await?;
         if !outcome.reused {
             let updated = sqlx::query(
                 "UPDATE managed_files SET owner_job_id = $2
@@ -164,8 +157,11 @@ impl Db {
     ) -> Result<(BeatmapsetRow, EnqueueOutcome), DbError> {
         let mut tx = self.pool.begin().await?;
         let row = upsert_set_stub(&mut tx, official_set_id, SetSource::Official).await?;
+        if row.disabled_at.is_some() {
+            return Err(DbError::SetDisabled(row.id));
+        }
         let outcome = self
-            .enqueue_job_bounded_in_tx(&mut tx, &bound_spec(spec, &row)?, max_queued)
+            .enqueue_job_bounded_in_tx(&mut tx, spec, Some(row.id), max_queued)
             .await?;
         tx.commit().await?;
         self.signals.enqueued(spec, outcome.reused);
@@ -183,55 +179,54 @@ impl Db {
         assert_lease(&mut *tx, token).await?;
 
         // 前置校验为乐观读取, 权威 CAS 在事务末尾; 锁序: jobs -> blobs -> beatmaps/文件行 -> beatmapsets
-        let current = sqlx::query_as::<_, BeatmapsetRow>("SELECT * FROM beatmapsets WHERE id = $1")
+        let (is_disabled, current_source, current_update_enabled, current_generation) =
+            sqlx::query_as::<_, (bool, SetSource, bool, i64)>(
+                "SELECT disabled_at IS NOT NULL, source, update_enabled, generation
+                 FROM beatmapsets WHERE id = $1",
+            )
             .bind(publish.set_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(DbError::SetNotFound(publish.set_id))?;
-        if current.disabled_at.is_some() {
+        if is_disabled {
             tx.rollback().await?;
             return Err(DbError::SetDisabled(publish.set_id));
         }
         // 上传内容默认不进入更新池, 官方包不得隐式覆盖; 需管理员显式启用 update_enabled.
         if publish.source == SetSource::Official
-            && current.source == SetSource::Upload
-            && !current.update_enabled
+            && current_source == SetSource::Upload
+            && !current_update_enabled
         {
             tx.rollback().await?;
             return Err(DbError::PublishConflict {
                 set_id: publish.set_id,
             });
         }
-        if current.generation != publish.expected_generation {
+        if current_generation != publish.expected_generation {
             tx.rollback().await?;
             return Err(DbError::PublishConflict {
                 set_id: publish.set_id,
             });
         }
-        let old_hashes: Vec<String> = sqlx::query_as::<_, (String,)>(
+        let old_hashes = sqlx::query_scalar::<_, String>(
             "SELECT blob_hash FROM beatmapset_files WHERE set_id = $1",
         )
         .bind(publish.set_id)
         .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .map(|(hash,)| hash)
-        .collect();
+        .await?;
 
-        let mut new_hashes: Vec<_> = publish
-            .files
-            .iter()
-            .map(|file| file.blob_hash.as_str())
-            .chain(
-                publish
-                    .beatmaps
-                    .iter()
-                    .map(|map| map.osu_blob_hash.as_str()),
-            )
-            .collect();
+        let mut new_hashes = Vec::with_capacity(publish.files.len() + publish.beatmaps.len());
+        new_hashes.extend(publish.files.iter().map(|file| file.blob_hash.as_str()));
+        new_hashes.extend(
+            publish
+                .beatmaps
+                .iter()
+                .map(|map| map.osu_blob_hash.as_str()),
+        );
         new_hashes.sort_unstable();
         new_hashes.dedup();
-        let mut hashes = new_hashes.clone();
+        let mut hashes = Vec::with_capacity(new_hashes.len() + old_hashes.len());
+        hashes.extend_from_slice(&new_hashes);
         hashes.extend(old_hashes.iter().map(String::as_str));
         hashes.sort_unstable();
         hashes.dedup();
@@ -243,12 +238,16 @@ impl Db {
         .bind(&hashes)
         .fetch_all(&mut *tx)
         .await?;
+        let blob_status: HashMap<&str, BlobStatus> = blobs
+            .iter()
+            .map(|(hash, status)| (hash.as_str(), *status))
+            .collect();
         for hash in new_hashes {
-            match blobs.iter().find(|(h, _)| h == hash) {
-                Some((_, BlobStatus::Present)) => {}
-                Some((h, BlobStatus::Deleting)) => {
+            match blob_status.get(hash) {
+                Some(BlobStatus::Present) => {}
+                Some(BlobStatus::Deleting) => {
                     tx.rollback().await?;
-                    return Err(DbError::BlobBusy(h.clone()));
+                    return Err(DbError::BlobBusy(hash.to_owned()));
                 }
                 _ => {
                     tx.rollback().await?;
@@ -362,9 +361,9 @@ impl Db {
         .bind(&publish.status)
         .bind(publish.last_updated)
         .bind(&publish.metadata)
-        .bind(meta_str(&publish.metadata, "title").map(str::to_string))
-        .bind(meta_str(&publish.metadata, "artist").map(str::to_string))
-        .bind(meta_str(&publish.metadata, "creator").map(str::to_string))
+        .bind(meta_str(&publish.metadata, "title"))
+        .bind(meta_str(&publish.metadata, "artist"))
+        .bind(meta_str(&publish.metadata, "creator"))
         .bind(publish.expected_generation)
         .bind(publish.next_check_at)
         .fetch_optional(&mut *tx)
@@ -379,18 +378,22 @@ impl Db {
             });
         };
 
+        crate::osu_api::cache::project(&mut tx, &[publish.set_id]).await?;
+
         // 旧映射解除引用后标记回收起点
-        sqlx::query(
-            "UPDATE blobs SET unreferenced_since = now()
-             WHERE status = 'present' AND unreferenced_since IS NULL AND hash = ANY($1)
-               AND NOT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = blobs.hash)
-               AND NOT EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = blobs.hash AND active)
-               AND NOT EXISTS (SELECT 1 FROM job_blob_refs
-                               WHERE blob_hash = blobs.hash AND expires_at > now())",
-        )
-        .bind(&old_hashes)
-        .execute(&mut *tx)
-        .await?;
+        if !old_hashes.is_empty() {
+            sqlx::query(
+                "UPDATE blobs SET unreferenced_since = now()
+                 WHERE status = 'present' AND unreferenced_since IS NULL AND hash = ANY($1)
+                   AND NOT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = blobs.hash)
+                   AND NOT EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = blobs.hash AND active)
+                   AND NOT EXISTS (SELECT 1 FROM job_blob_refs
+                                   WHERE blob_hash = blobs.hash AND expires_at > now())",
+            )
+            .bind(&old_hashes)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         tx.commit().await?;
         Ok(generation)
@@ -409,27 +412,25 @@ impl Db {
 
     async fn remove_set(&self, set_id: i64, disable_reason: Option<&str>) -> Result<i64, DbError> {
         let mut tx = self.pool.begin().await?;
-        let current = sqlx::query_as::<_, BeatmapsetRow>("SELECT * FROM beatmapsets WHERE id = $1")
-            .bind(set_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(DbError::SetNotFound(set_id))?;
+        let (is_disabled, current_generation) = sqlx::query_as::<_, (bool, i64)>(
+            "SELECT disabled_at IS NOT NULL, generation FROM beatmapsets WHERE id = $1",
+        )
+        .bind(set_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::SetNotFound(set_id))?;
         if disable_reason.is_some() {
-            if current.disabled_at.is_some() {
+            if is_disabled {
                 tx.commit().await?;
-                return Ok(current.generation);
+                return Ok(current_generation);
             }
 
             sqlx::query(
-                "UPDATE jobs SET state = 'cancelled', finished_at = now()
-                 WHERE beatmapset_id = $1 AND state = 'queued'",
-            )
-            .bind(set_id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE jobs SET cancel_requested = true
-                 WHERE beatmapset_id = $1 AND state = 'running'",
+                "UPDATE jobs
+                 SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE state END,
+                     finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,
+                     cancel_requested = CASE WHEN state = 'running' THEN true ELSE cancel_requested END
+                 WHERE beatmapset_id = $1 AND state IN ('queued', 'running')",
             )
             .bind(set_id)
             .execute(&mut *tx)
@@ -456,44 +457,49 @@ impl Db {
             .fetch_all(&mut *tx)
             .await?;
             // 保留限流计数和临时文件清理凭据.
-            sqlx::query("UPDATE api_request_events SET query_id = NULL WHERE query_id = ANY($1)")
+            if !queries.is_empty() {
+                sqlx::query(
+                    "UPDATE api_request_events SET query_id = NULL WHERE query_id = ANY($1)",
+                )
                 .bind(&queries)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("DELETE FROM api_queries WHERE id = ANY($1)")
-                .bind(&queries)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
-                 WHERE owner_job_id = ANY($1)",
-            )
-            .bind(&jobs)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("DELETE FROM job_blob_refs WHERE job_id = ANY($1)")
+                sqlx::query("DELETE FROM api_queries WHERE id = ANY($1)")
+                    .bind(&queries)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if !jobs.is_empty() {
+                sqlx::query(
+                    "UPDATE managed_files SET owner_job_id = NULL, expires_at = now()
+                     WHERE owner_job_id = ANY($1)",
+                )
                 .bind(&jobs)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
-                .bind(&jobs)
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query("DELETE FROM job_blob_refs WHERE job_id = ANY($1)")
+                    .bind(&jobs)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+                    .bind(&jobs)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
 
-        let old_hashes: Vec<String> = sqlx::query_as::<_, (String,)>(
+        let old_hashes = sqlx::query_scalar::<_, String>(
             "SELECT blob_hash FROM beatmapset_files WHERE set_id = $1",
         )
         .bind(set_id)
         .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .map(|(hash,)| hash)
-        .collect();
-        sqlx::query("SELECT hash FROM blobs WHERE hash = ANY($1) ORDER BY hash FOR UPDATE")
-            .bind(&old_hashes)
-            .execute(&mut *tx)
-            .await?;
+        .await?;
+        if !old_hashes.is_empty() {
+            sqlx::query("SELECT hash FROM blobs WHERE hash = ANY($1) ORDER BY hash FOR UPDATE")
+                .bind(&old_hashes)
+                .execute(&mut *tx)
+                .await?;
+        }
 
         sqlx::query("DELETE FROM beatmaps WHERE set_id = $1")
             .bind(set_id)
@@ -503,17 +509,19 @@ impl Db {
             .bind(set_id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "UPDATE blobs SET unreferenced_since = now()
-             WHERE status = 'present' AND unreferenced_since IS NULL AND hash = ANY($1)
-               AND NOT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = blobs.hash)
-               AND NOT EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = blobs.hash AND active)
-               AND NOT EXISTS (SELECT 1 FROM job_blob_refs
-                               WHERE blob_hash = blobs.hash AND expires_at > now())",
-        )
-        .bind(&old_hashes)
-        .execute(&mut *tx)
-        .await?;
+        if !old_hashes.is_empty() {
+            sqlx::query(
+                "UPDATE blobs SET unreferenced_since = now()
+                 WHERE status = 'present' AND unreferenced_since IS NULL AND hash = ANY($1)
+                   AND NOT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = blobs.hash)
+                   AND NOT EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = blobs.hash AND active)
+                   AND NOT EXISTS (SELECT 1 FROM job_blob_refs
+                                   WHERE blob_hash = blobs.hash AND expires_at > now())",
+            )
+            .bind(&old_hashes)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         let Some(reason) = disable_reason else {
             sqlx::query("DELETE FROM beatmapsets WHERE id = $1")
@@ -521,7 +529,7 @@ impl Db {
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            return Ok(current.generation);
+            return Ok(current_generation);
         };
 
         let updated = sqlx::query_as::<_, (i64,)>(
@@ -538,7 +546,7 @@ impl Db {
         .await?;
         let generation = match updated {
             Some((generation,)) => generation,
-            None => current.generation,
+            None => current_generation,
         };
 
         tx.commit().await?;
@@ -560,33 +568,27 @@ impl Db {
     }
 
     pub async fn patch_set(&self, set_id: i64, patch: &PatchSet) -> Result<BeatmapsetRow, DbError> {
-        let mut tx = self.pool.begin().await?;
-        let current = sqlx::query_as::<_, BeatmapsetRow>(
-            "SELECT * FROM beatmapsets WHERE id = $1 FOR UPDATE",
-        )
-        .bind(set_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(DbError::SetNotFound(set_id))?;
-
-        let pick = |patched: &Option<Option<String>>, current: &Option<String>| -> Option<String> {
-            patched.clone().unwrap_or_else(|| current.clone())
-        };
         let row = sqlx::query_as::<_, BeatmapsetRow>(
             "UPDATE beatmapsets
-             SET title_override = $2, artist_override = $3, creator_override = $4,
-                 update_enabled = $5, updated_at = now()
+             SET title_override = CASE WHEN $2 THEN $3 ELSE title_override END,
+                 artist_override = CASE WHEN $4 THEN $5 ELSE artist_override END,
+                 creator_override = CASE WHEN $6 THEN $7 ELSE creator_override END,
+                 update_enabled = COALESCE($8, update_enabled),
+                 updated_at = now()
              WHERE id = $1
              RETURNING *",
         )
         .bind(set_id)
-        .bind(pick(&patch.title_override, &current.title_override))
-        .bind(pick(&patch.artist_override, &current.artist_override))
-        .bind(pick(&patch.creator_override, &current.creator_override))
-        .bind(patch.update_enabled.unwrap_or(current.update_enabled))
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
+        .bind(patch.title_override.is_some())
+        .bind(patch.title_override.as_ref().and_then(|v| v.as_deref()))
+        .bind(patch.artist_override.is_some())
+        .bind(patch.artist_override.as_ref().and_then(|v| v.as_deref()))
+        .bind(patch.creator_override.is_some())
+        .bind(patch.creator_override.as_ref().and_then(|v| v.as_deref()))
+        .bind(patch.update_enabled)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::SetNotFound(set_id))?;
         Ok(row)
     }
 
@@ -642,22 +644,19 @@ impl Db {
             outcome
                 .metadata
                 .as_ref()
-                .and_then(|metadata| meta_str(metadata, "title"))
-                .map(str::to_string),
+                .and_then(|metadata| meta_str(metadata, "title")),
         )
         .bind(
             outcome
                 .metadata
                 .as_ref()
-                .and_then(|metadata| meta_str(metadata, "artist"))
-                .map(str::to_string),
+                .and_then(|metadata| meta_str(metadata, "artist")),
         )
         .bind(
             outcome
                 .metadata
                 .as_ref()
-                .and_then(|metadata| meta_str(metadata, "creator"))
-                .map(str::to_string),
+                .and_then(|metadata| meta_str(metadata, "creator")),
         )
         .bind(outcome.expected_generation)
         .fetch_optional(&mut *tx)

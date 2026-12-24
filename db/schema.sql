@@ -274,3 +274,93 @@ CREATE INDEX IF NOT EXISTS admin_events_action_id_idx ON admin_events (action, i
 CREATE INDEX IF NOT EXISTS admin_events_result_id_idx ON admin_events (result, id DESC);
 CREATE INDEX IF NOT EXISTS admin_events_object_id_idx
     ON admin_events (object_type, object_id, id DESC);
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+CREATE TABLE IF NOT EXISTS osu_api_cache (
+    kind text NOT NULL CHECK (kind IN ('sid', 'bid')),
+    official_id bigint NOT NULL CHECK (official_id > 0),
+    data jsonb NOT NULL DEFAULT '{}'::jsonb,
+    fetched_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, official_id)
+);
+
+ALTER TABLE beatmapsets
+    ADD COLUMN IF NOT EXISTS title_unicode text,
+    ADD COLUMN IF NOT EXISTS artist_unicode text,
+    ADD COLUMN IF NOT EXISTS song_source text,
+    ADD COLUMN IF NOT EXISTS tags text,
+    ADD COLUMN IF NOT EXISTS creator_id bigint,
+    ADD COLUMN IF NOT EXISTS genre_id bigint,
+    ADD COLUMN IF NOT EXISTS language_id bigint;
+
+ALTER TABLE beatmaps
+    ADD COLUMN IF NOT EXISTS official_stars double precision,
+    ADD COLUMN IF NOT EXISTS bpm double precision,
+    ADD COLUMN IF NOT EXISTS ar double precision,
+    ADD COLUMN IF NOT EXISTS cs double precision,
+    ADD COLUMN IF NOT EXISTS od double precision,
+    ADD COLUMN IF NOT EXISTS hp double precision,
+    ADD COLUMN IF NOT EXISTS total_length bigint,
+    ADD COLUMN IF NOT EXISTS hit_length bigint,
+    ADD COLUMN IF NOT EXISTS max_combo bigint,
+    ADD COLUMN IF NOT EXISTS mapper_id bigint,
+    ADD COLUMN IF NOT EXISTS count_circles bigint,
+    ADD COLUMN IF NOT EXISTS count_sliders bigint,
+    ADD COLUMN IF NOT EXISTS count_spinners bigint;
+
+CREATE INDEX IF NOT EXISTS api_queries_set_history_idx ON api_queries(set_id, finished_at DESC);
+
+CREATE OR REPLACE VIEW beatmap_search AS
+SELECT s.id AS set_id, s.official_set_id AS sid, s.updated_at,
+       coalesce(s.title_override,s.title) AS title, s.title_unicode,
+       coalesce(s.artist_override,s.artist) AS artist, s.artist_unicode,
+       coalesce(s.creator_override,s.creator) AS creator, s.song_source, s.tags,
+       b.beatmap_id AS bid, b.mode, b.difficulty, b.checksum, b.official_stars,
+       b.total_length, b.bpm, b.ar, b.cs, b.od, b.hp,
+       b.background_path IS NOT NULL AS has_background, b.video_path IS NOT NULL AS has_video,
+       b.osu_blob_hash
+FROM beatmapsets s JOIN beatmaps b ON b.set_id=s.id
+WHERE s.ready AND s.disabled_at IS NULL AND b.active;
+CREATE INDEX IF NOT EXISTS search_title_gin ON beatmapsets USING gin ((coalesce(title_override,title)) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_title_unicode_gin ON beatmapsets USING gin ((title_unicode) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_artist_gin ON beatmapsets USING gin ((coalesce(artist_override,artist)) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_artist_unicode_gin ON beatmapsets USING gin ((artist_unicode) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_creator_gin ON beatmapsets USING gin ((coalesce(creator_override,creator)) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_song_source_gin ON beatmapsets USING gin ((song_source) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_tags_gin ON beatmapsets USING gin ((tags) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_difficulty_gin ON beatmaps USING gin ((difficulty) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS search_mode_idx ON beatmaps (mode) WHERE active;
+CREATE INDEX IF NOT EXISTS search_checksum_idx ON beatmaps (lower(checksum)) WHERE active;
+CREATE INDEX IF NOT EXISTS search_official_stars_idx ON beatmaps (official_stars) WHERE active;
+CREATE INDEX IF NOT EXISTS search_total_length_idx ON beatmaps (total_length) WHERE active;
+CREATE INDEX IF NOT EXISTS search_bpm_idx ON beatmaps (bpm) WHERE active;
+CREATE INDEX IF NOT EXISTS search_ar_idx ON beatmaps (ar) WHERE active;
+CREATE INDEX IF NOT EXISTS search_cs_idx ON beatmaps (cs) WHERE active;
+CREATE INDEX IF NOT EXISTS search_od_idx ON beatmaps (od) WHERE active;
+CREATE INDEX IF NOT EXISTS search_hp_idx ON beatmaps (hp) WHERE active;
+
+CREATE TABLE IF NOT EXISTS star_generations (
+    bid bigint PRIMARY KEY CHECK (bid >= 0),
+    generation bigint NOT NULL DEFAULT 0
+);
+INSERT INTO star_generations(bid) VALUES (0) ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS beatmap_star_cache (
+    bid bigint NOT NULL,
+    content_hash text NOT NULL,
+    target smallint NOT NULL CHECK (target BETWEEN 0 AND 3),
+    mods jsonb NOT NULL,
+    rate double precision NOT NULL,
+    algorithm text NOT NULL,
+    global_epoch bigint NOT NULL,
+    map_epoch bigint NOT NULL,
+    stars double precision NOT NULL,
+    calculated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (bid,content_hash,target,mods,rate,algorithm,global_epoch,map_epoch)
+);
+
+CREATE OR REPLACE VIEW star_inputs AS
+SELECT v.*, g.generation AS global_epoch, coalesce(m.generation,0) AS map_epoch
+FROM beatmap_search v CROSS JOIN star_generations g
+LEFT JOIN star_generations m ON m.bid=v.bid WHERE g.bid=0;

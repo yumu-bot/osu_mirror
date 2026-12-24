@@ -12,7 +12,7 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use reqwest::{Client, Response, StatusCode, cookie::CookieStore, cookie::Jar, header};
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufWriter},
     sync::Semaphore,
 };
 use tokio_util::sync::CancellationToken;
@@ -219,10 +219,15 @@ impl HttpTransport {
                 )
                 .await?;
                 check_cancelled(&cancellation)?;
-                let response = response_info.clone().ok_or_else(|| {
+                if response_info.is_none() {
+                    return Err(DownloadError::InvalidResponse(
+                        "missing resource response".into(),
+                    ));
+                }
+                let bytes = publish(state, &cancellation).await?;
+                let response = response_info.take().ok_or_else(|| {
                     DownloadError::InvalidResponse("missing resource response".into())
                 })?;
-                let bytes = publish(state, &cancellation).await?;
                 progress.set_total(Some(bytes));
                 Ok(DownloadResult {
                     path: destination,
@@ -399,7 +404,6 @@ impl HttpTransport {
             }
         } else {
             state.total = Some(total);
-            state.validator = current_validator.clone();
             // Without a version validator, one request avoids mixing file versions.
             let count = if current_validator.is_some() {
                 (requests as u64).min(total)
@@ -545,7 +549,7 @@ impl HttpTransport {
             ));
         }
         if let Some(expected) = validator
-            && self::validator(&response).as_deref() != Some(expected)
+            && validator_str(&response) != Some(expected)
         {
             return Err(DownloadError::ResourceChanged);
         }
@@ -571,11 +575,12 @@ async fn download_body(
     progress: &DownloadProgress,
     max_bytes: Option<u64>,
 ) -> Result<(), DownloadError> {
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .await?;
+    let mut file = BufWriter::with_capacity(64 * 1024, file);
     let result = async {
         loop {
             let chunk = interrupt(cancellation, response.chunk()).await??;
@@ -605,7 +610,7 @@ async fn download_body(
     .await;
     let flushed = file.flush().await;
     // Flush even on cancellation; no outstanding file write may outlive the resume owner.
-    if let Ok(metadata) = file.metadata().await {
+    if let Ok(metadata) = file.get_ref().metadata().await {
         let actual = metadata.len();
         if actual >= part.downloaded {
             progress.add(actual - part.downloaded);
@@ -684,7 +689,7 @@ fn content_range(response: &Response) -> Result<(u64, u64, u64), DownloadError> 
     parse().ok_or_else(|| DownloadError::InvalidResponse("invalid Content-Range".into()))
 }
 
-fn validator(response: &Response) -> Option<String> {
+fn validator_str(response: &Response) -> Option<&str> {
     response
         .headers()
         .get(header::ETAG)
@@ -696,7 +701,10 @@ fn validator(response: &Response) -> Option<String> {
                 .get(header::LAST_MODIFIED)
                 .and_then(|value| value.to_str().ok())
         })
-        .map(str::to_owned)
+}
+
+fn validator(response: &Response) -> Option<String> {
+    validator_str(response).map(str::to_owned)
 }
 
 fn verify_encoding(response: &Response) -> Result<(), DownloadError> {

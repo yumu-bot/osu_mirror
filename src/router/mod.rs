@@ -8,6 +8,7 @@ mod model;
 mod overview;
 mod public;
 mod search;
+mod stars;
 mod thumbnail;
 mod usage;
 mod users;
@@ -100,7 +101,9 @@ async fn serve_frontend(uri: Uri, csp: HeaderValue) -> Response {
         && path != "index.html"
         && let Some(content) = FrontendAssets::get(path)
     {
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        let mime = mime_guess::from_path(path)
+            .first_raw()
+            .unwrap_or("application/octet-stream");
         let cache = if path.starts_with("_app/immutable/") {
             "public, max-age=31536000, immutable"
         } else {
@@ -108,10 +111,7 @@ async fn serve_frontend(uri: Uri, csp: HeaderValue) -> Response {
         };
         return (
             StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime.as_ref().to_owned()),
-                (header::CACHE_CONTROL, cache.to_owned()),
-            ],
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)],
             content.data,
         )
             .into_response();
@@ -156,7 +156,7 @@ struct PackCache {
 }
 
 struct PackEntry {
-    ids: Vec<u32>,
+    ids: Arc<[u32]>,
     video: bool,
     created: Instant,
 }
@@ -176,9 +176,12 @@ impl PackCache {
         self.entries.insert(id, entry);
     }
 
-    fn get(&mut self, id: &str) -> Option<(Vec<u32>, bool)> {
-        self.evict();
+    fn get(&mut self, id: &str) -> Option<(Arc<[u32]>, bool)> {
         let entry = self.entries.get(id)?;
+        if entry.created.elapsed() >= PACK_CACHE_TTL {
+            self.entries.remove(id);
+            return None;
+        }
         Some((entry.ids.clone(), entry.video))
     }
 
@@ -234,14 +237,12 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     let _ = request
         .extensions_mut()
         .insert(RequestId(request_id.clone()));
-    let method = request.method().clone();
     // 仅记录路径和状态, 不记录查询串, 请求头或请求体.
-    let path = request.uri().path().to_owned();
     let span = tracing::info_span!(
         "http_request",
         request_id = %request_id,
-        method = %method,
-        path = %path
+        method = %request.method(),
+        path = %request.uri().path()
     );
     let started = Instant::now();
     let mut response = next.run(request).instrument(span.clone()).await;
@@ -419,7 +420,9 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
         cleanup: cleanup.clone(),
     };
 
+    cleanup.spawn(stars::background(state.clone()));
     let business = OpenApiRouter::new()
+        .routes(routes!(stars::preview))
         .routes(routes!(search::search))
         .routes(routes!(thumbnail::thumbnail))
         .routes(routes!(users::resolve_user))
@@ -444,6 +447,8 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
         .routes(routes!(public::health_ready));
 
     let admin = OpenApiRouter::new()
+        .routes(routes!(stars::invalidate))
+        .routes(routes!(stars::invalidate_all))
         .merge(catalog::router())
         .merge(actions::router())
         .merge(history::router())

@@ -1,7 +1,7 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Write},
+    io::{BufReader, Read, Seek, Write},
     path::Path,
 };
 
@@ -25,17 +25,25 @@ pub(super) fn inspect(
     if std::fs::metadata(package)?.len() > limits.max_package_bytes {
         return Err(StorageError::Limit("package size"));
     }
-    let mut zip = zip::ZipArchive::new(File::open(package)?)?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(package)?))?;
+    inspect_archive(&mut zip, limits)
+}
+
+fn inspect_archive<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    limits: &StorageConfig,
+) -> Result<Vec<(String, u64)>, StorageError> {
     if zip.len() > limits.max_files {
         return Err(StorageError::Limit("file count"));
     }
-    let mut names = HashSet::new();
-    let mut files = Vec::new();
+    let mut names: HashMap<String, bool> = HashMap::with_capacity(zip.len());
+    let mut files = Vec::with_capacity(zip.len());
     let mut total = 0u64;
     for index in 0..zip.len() {
         let entry = zip.by_index(index)?;
         let path = super::normalize_path(&entry.name()?)?;
-        if !names.insert(path.to_lowercase()) {
+        let is_dir = entry.is_dir();
+        if names.insert(path.to_lowercase(), !is_dir).is_some() {
             return Err(StorageError::Invalid("conflicting package paths".into()));
         }
         if entry.unix_mode().is_some_and(|mode| {
@@ -45,7 +53,7 @@ pub(super) fn inspect(
                 "links and special files are forbidden".into(),
             ));
         }
-        if entry.is_dir() {
+        if is_dir {
             continue;
         }
         if entry.size() > limits.max_file_bytes {
@@ -67,15 +75,21 @@ pub(super) fn inspect(
         }
         files.push((path, entry.size()));
     }
-    let paths: HashSet<_> = files.iter().map(|(path, _)| path.to_lowercase()).collect();
-    for (path, _) in &files {
+    for (path, &is_file) in &names {
+        if !is_file {
+            continue;
+        }
         for (i, _) in path.match_indices('/') {
-            if paths.contains(&path[..i].to_lowercase()) {
+            if names.get(&path[..i]) == Some(&true) {
                 return Err(StorageError::Invalid("file/directory conflict".into()));
             }
         }
     }
     Ok(files)
+}
+
+fn ends_with_osu(path: &str) -> bool {
+    path.len() >= 4 && path.as_bytes()[path.len() - 4..].eq_ignore_ascii_case(b".osu")
 }
 
 pub(super) fn extract(
@@ -84,9 +98,15 @@ pub(super) fn extract(
     set_id: u32,
     limits: &StorageConfig,
 ) -> Result<ImportedPackage, StorageError> {
-    let expected = inspect(package, set_id, limits)?;
-    let mut zip = zip::ZipArchive::new(File::open(package)?)?;
-    let mut files = Vec::new();
+    if set_id == 0 {
+        return Err(StorageError::Invalid("invalid set id".into()));
+    }
+    if std::fs::metadata(package)?.len() > limits.max_package_bytes {
+        return Err(StorageError::Limit("package size"));
+    }
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(package)?))?;
+    let expected = inspect_archive(&mut zip, limits)?;
+    let mut files = Vec::with_capacity(expected.len());
     let mut beatmaps = Vec::new();
     let mut buffer = [0u8; 65536];
     for index in 0..zip.len() {
@@ -103,8 +123,12 @@ pub(super) fn extract(
         let mut sha = Sha256::new();
         let mut crc = crc32fast::Hasher::new();
         let mut md5 = Md5::new();
-        let is_osu = path.to_ascii_lowercase().ends_with(".osu");
-        let mut osu = Vec::new();
+        let is_osu = ends_with_osu(&path);
+        let mut osu = if is_osu {
+            Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize)
+        } else {
+            Vec::new()
+        };
         let mut size = 0u64;
         loop {
             let n = entry.read(&mut buffer)?;
@@ -241,6 +265,10 @@ fn parse_osu(
             continue;
         }
         if section == "[Events]" {
+            let head = line.split_once(',').map_or(line, |(a, _)| a).trim();
+            if !matches!(head, "0" | "Background" | "1" | "Video") && !head.contains('"') {
+                continue;
+            }
             let fields = csv(line);
             if fields.len() >= 3 {
                 match fields[0].trim() {
@@ -258,7 +286,9 @@ fn parse_osu(
                     _ => {}
                 }
             }
-        } else if let Some((key, value)) = line.split_once(':') {
+        } else if matches!(section, "[Metadata]" | "[General]")
+            && let Some((key, value)) = line.split_once(':')
+        {
             let value = value.trim();
             match (section, key.trim()) {
                 ("[Metadata]", "BeatmapID") => {

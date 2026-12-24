@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use utoipa::ToSchema;
 
-use crate::osu_api::{IncompleteReason, OsuMode, UpstreamUserSet, UserApiError};
+use crate::{
+    entity::users::LocalSetRow,
+    mapper::users as users_mapper,
+    osu_api::{IncompleteReason, OsuMode, UpstreamUserSet, UserApiError},
+};
 
 use super::{AppState, error::WebError, model::ErrorBody};
 
@@ -160,11 +164,13 @@ struct UpstreamCache {
 
 impl UpstreamCache {
     fn get(&mut self, key: &ResolveCacheKey, now: Instant) -> Option<Arc<UpstreamResolvedUser>> {
-        self.evict_expired(now);
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
         let entry = self.entries.get_mut(key)?;
-        entry.last_used = tick;
+        if entry.expires_at <= now {
+            self.entries.remove(key);
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        entry.last_used = self.tick;
         Some(entry.data.clone())
     }
 
@@ -271,38 +277,21 @@ impl Drop for UpstreamInFlightGuard {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct LocalSetRow {
-    official_set_id: i64,
-    title: String,
-    artist: String,
-    creator: String,
-    status: String,
-    ready: bool,
-    disabled: bool,
-    has_active_job: bool,
-    rep_bid: Option<i64>,
-    file_count: i64,
-    raw_bytes: i64,
+fn is_local_set_ready(row: &LocalSetRow) -> bool {
+    row.ready && !row.disabled && row.rep_bid.is_some() && row.file_count > 0
 }
 
-impl LocalSetRow {
-    fn is_ready(&self) -> bool {
-        self.ready && !self.disabled && self.rep_bid.is_some() && self.file_count > 0
-    }
-
-    fn estimated_osz_bytes(&self) -> u64 {
-        let raw = u64::try_from(self.raw_bytes).unwrap_or(0);
-        let files = u64::try_from(self.file_count).unwrap_or(0);
-        raw.saturating_add(files.saturating_mul(ZIP_PER_FILE_OVERHEAD_BYTES))
-            .saturating_add(ZIP_ARCHIVE_OVERHEAD_BYTES)
-    }
+fn estimated_osz_bytes(row: &LocalSetRow) -> u64 {
+    let raw = u64::try_from(row.raw_bytes).unwrap_or(0);
+    let files = u64::try_from(row.file_count).unwrap_or(0);
+    raw.saturating_add(files.saturating_mul(ZIP_PER_FILE_OVERHEAD_BYTES))
+        .saturating_add(ZIP_ARCHIVE_OVERHEAD_BYTES)
 }
 
 fn classify_local_status(local: Option<&LocalSetRow>) -> BeatmapsetAvailability {
     match local {
         Some(row) if row.disabled => BeatmapsetAvailability::Disabled,
-        Some(row) if row.is_ready() => BeatmapsetAvailability::Ready,
+        Some(row) if is_local_set_ready(row) => BeatmapsetAvailability::Ready,
         Some(row) if row.has_active_job => BeatmapsetAvailability::Queued,
         _ => BeatmapsetAvailability::Missing,
     }
@@ -360,8 +349,12 @@ pub(super) async fn resolve_user(
         .await
         .map_err(map_user_api_error)?;
 
-    let sids: Vec<u32> = resolved.beatmapsets.iter().map(|s| s.sid).collect();
-    let local_map = load_local_availability(&state.jobs.mirror.db.pool, &sids, video).await?;
+    let sids: Vec<i64> = resolved
+        .beatmapsets
+        .iter()
+        .map(|s| i64::from(s.sid))
+        .collect();
+    let mut local_map = load_local_availability(&state.jobs.mirror.db.pool, &sids, video).await?;
 
     let mut ready_count = 0usize;
     let mut queued_count = 0usize;
@@ -371,8 +364,8 @@ pub(super) async fn resolve_user(
     let mut items = Vec::with_capacity(resolved.beatmapsets.len());
 
     for set in &resolved.beatmapsets {
-        let local = local_map.get(&set.sid);
-        let availability = classify_local_status(local);
+        let local = local_map.remove(&set.sid);
+        let availability = classify_local_status(local.as_ref());
         let (estimated_bytes, rep_bid, title, artist, creator, status) = match (availability, local)
         {
             (BeatmapsetAvailability::Disabled, Some(row)) => {
@@ -380,15 +373,15 @@ pub(super) async fn resolve_user(
                 (
                     None,
                     set.representative_bid,
-                    non_empty_or(&row.title, &set.title),
-                    non_empty_or(&row.artist, &set.artist),
-                    non_empty_or(&row.creator, &set.creator),
-                    non_empty_or(&row.status, &set.status),
+                    non_empty_or_owned(row.title, &set.title),
+                    non_empty_or_owned(row.artist, &set.artist),
+                    non_empty_or_owned(row.creator, &set.creator),
+                    non_empty_or_owned(row.status, &set.status),
                 )
             }
             (BeatmapsetAvailability::Ready, Some(row)) => {
                 ready_count += 1;
-                let est = row.estimated_osz_bytes();
+                let est = estimated_osz_bytes(&row);
                 ready_sets_for_pack.push((set.sid, est));
                 let bid = set.representative_bid.or_else(|| {
                     row.rep_bid
@@ -398,10 +391,10 @@ pub(super) async fn resolve_user(
                 (
                     Some(est),
                     bid,
-                    non_empty_or(&row.title, &set.title),
-                    non_empty_or(&row.artist, &set.artist),
-                    non_empty_or(&row.creator, &set.creator),
-                    non_empty_or(&row.status, &set.status),
+                    non_empty_or_owned(row.title, &set.title),
+                    non_empty_or_owned(row.artist, &set.artist),
+                    non_empty_or_owned(row.creator, &set.creator),
+                    non_empty_or_owned(row.status, &set.status),
                 )
             }
             (BeatmapsetAvailability::Queued, Some(row)) => {
@@ -409,10 +402,10 @@ pub(super) async fn resolve_user(
                 (
                     None,
                     set.representative_bid,
-                    non_empty_or(&set.title, &row.title),
-                    non_empty_or(&set.artist, &row.artist),
-                    non_empty_or(&set.creator, &row.creator),
-                    non_empty_or(&set.status, &row.status),
+                    non_empty_or_fallback_owned(&set.title, row.title),
+                    non_empty_or_fallback_owned(&set.artist, row.artist),
+                    non_empty_or_fallback_owned(&set.creator, row.creator),
+                    non_empty_or_fallback_owned(&set.status, row.status),
                 )
             }
             (_, Some(row)) => {
@@ -420,10 +413,10 @@ pub(super) async fn resolve_user(
                 (
                     None,
                     set.representative_bid,
-                    non_empty_or(&set.title, &row.title),
-                    non_empty_or(&set.artist, &row.artist),
-                    non_empty_or(&set.creator, &row.creator),
-                    non_empty_or(&set.status, &row.status),
+                    non_empty_or_fallback_owned(&set.title, row.title),
+                    non_empty_or_fallback_owned(&set.artist, row.artist),
+                    non_empty_or_fallback_owned(&set.creator, row.creator),
+                    non_empty_or_fallback_owned(&set.status, row.status),
                 )
             }
             (_, None) => {
@@ -584,55 +577,10 @@ async fn fetch_or_coalesce_upstream(
 
 async fn load_local_availability(
     pool: &sqlx::PgPool,
-    sids: &[u32],
+    id_list: &[i64],
     video: bool,
 ) -> Result<HashMap<u32, LocalSetRow>, WebError> {
-    if sids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let id_list: Vec<i64> = sids.iter().map(|&id| i64::from(id)).collect();
-    let rows = sqlx::query_as::<_, LocalSetRow>(
-        r#"SELECT
-               s.official_set_id,
-               coalesce(s.title_override, s.title) AS title,
-               coalesce(s.artist_override, s.artist) AS artist,
-               coalesce(s.creator_override, s.creator) AS creator,
-               s.status,
-               s.ready,
-               s.disabled_at IS NOT NULL AS disabled,
-               EXISTS (
-                   SELECT 1
-                   FROM jobs j
-                   WHERE j.beatmapset_id = s.id
-                     AND j.kind IN ('prepare_set', 'import', 'check_update')
-                     AND j.state IN ('queued', 'running')
-               ) AS has_active_job,
-               b.rep_bid,
-               coalesce(f.file_count, 0) AS file_count,
-               coalesce(f.raw_bytes, 0) AS raw_bytes
-           FROM beatmapsets s
-           LEFT JOIN LATERAL (
-               SELECT beatmap_id AS rep_bid
-               FROM beatmaps
-               WHERE set_id = s.id AND active
-               ORDER BY (background_path IS NOT NULL) DESC, beatmap_id
-               LIMIT 1
-           ) b ON true
-           LEFT JOIN LATERAL (
-               SELECT
-                   count(*)::bigint AS file_count,
-                   coalesce(sum(size), 0)::bigint AS raw_bytes
-               FROM beatmapset_files
-               WHERE set_id = s.id
-                 AND ($2::boolean OR NOT referenced_video OR role <> 'video')
-           ) f ON true
-           WHERE s.official_set_id = ANY($1::bigint[])"#,
-    )
-    .bind(&id_list)
-    .bind(video)
-    .fetch_all(pool)
-    .await?;
-
+    let rows = users_mapper::list_local_sets(pool, id_list, video).await?;
     let mut map = HashMap::with_capacity(rows.len());
     for row in rows {
         if let Ok(sid) = u32::try_from(row.official_set_id) {
@@ -699,11 +647,19 @@ fn map_user_api_error(error: UserApiError) -> WebError {
     }
 }
 
-fn non_empty_or(primary: &str, fallback: &str) -> String {
+fn non_empty_or_owned(primary: String, fallback: &str) -> String {
+    if !primary.is_empty() {
+        primary
+    } else {
+        fallback.to_owned()
+    }
+}
+
+fn non_empty_or_fallback_owned(primary: &str, fallback: String) -> String {
     if !primary.is_empty() {
         primary.to_owned()
     } else {
-        fallback.to_owned()
+        fallback
     }
 }
 

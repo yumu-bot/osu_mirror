@@ -93,6 +93,14 @@ impl OsuCookie {
         }
         session.is_some()
     }
+
+    pub fn replace_from(&self, other: Self) {
+        let next = other
+            .session
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    }
 }
 
 fn is_osu_url(url: &Url) -> bool {

@@ -45,22 +45,18 @@ impl SourceLimiter {
             return None;
         }
         let permit = self.semaphore.clone().try_acquire_owned().ok()?;
-        let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        while requests
-            .front()
-            .is_some_and(|time| now.duration_since(*time) >= self.config.window)
-        {
-            requests.pop_front();
-        }
-        if self
-            .config
-            .max_requests
-            .is_some_and(|max| requests.len() >= max as usize)
-        {
-            return None;
-        }
-        if self.config.max_requests.is_some() {
+        if let Some(max) = self.config.max_requests {
+            let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            while requests
+                .front()
+                .is_some_and(|time| now.duration_since(*time) >= self.config.window)
+            {
+                requests.pop_front();
+            }
+            if requests.len() >= max as usize {
+                return None;
+            }
             requests.push_back(now);
         }
         Some(permit)
@@ -69,6 +65,9 @@ impl SourceLimiter {
         if self.is_cooling_down() || self.semaphore.available_permits() == 0 {
             return false;
         }
+        let Some(max) = self.config.max_requests else {
+            return true;
+        };
         let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         while requests
@@ -77,10 +76,7 @@ impl SourceLimiter {
         {
             requests.pop_front();
         }
-        !self
-            .config
-            .max_requests
-            .is_some_and(|max| requests.len() >= max as usize)
+        requests.len() < max as usize
     }
     pub fn mark_cooldown(&self, duration: Option<Duration>) {
         let until = Instant::now().checked_add(duration.unwrap_or(self.config.cooldown_on_failure));

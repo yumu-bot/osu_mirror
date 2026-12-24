@@ -3,10 +3,18 @@ use axum::{
     extract::{Path, Query, State},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+pub use crate::entity::catalog::{BeatmapListView, FileListView};
+use crate::{
+    entity::catalog::{BeatmapsetDetailRow, BeatmapsetListRow},
+    mapper::catalog::{
+        self as catalog_mapper, BeatmapFilter, BeatmapsetFilter, FileFilter, OrderError,
+        SetScopeFilter,
+    },
+};
 
 use super::{
     AppState,
@@ -16,7 +24,7 @@ use super::{
 
 const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 10_0000;
-const LIKE_ESCAPE: &str = " ESCAPE '\\'";
+const FILE_ROLES: &[&str] = &["osu", "audio", "background", "video", "storyboard", "other"];
 
 fn page_params(page: Option<u32>, page_size: Option<u32>) -> (u32, u32, i64, i64) {
     let page = page.unwrap_or(1).max(1);
@@ -53,8 +61,6 @@ fn normalize_source(value: Option<String>) -> Result<Option<String>, WebError> {
     }
 }
 
-const FILE_ROLES: &[&str] = &["osu", "audio", "background", "video", "storyboard", "other"];
-
 fn normalize_role(value: Option<String>) -> Result<Option<String>, WebError> {
     match normalize_text(value).map(|value| value.to_ascii_lowercase()) {
         Some(value) if FILE_ROLES.contains(&value.as_str()) => Ok(Some(value)),
@@ -63,97 +69,12 @@ fn normalize_role(value: Option<String>) -> Result<Option<String>, WebError> {
     }
 }
 
-fn like_pattern(keyword: &str) -> String {
-    let mut pattern = String::with_capacity(keyword.len() + 2);
-    pattern.push('%');
-    for ch in keyword.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
+fn map_order_error(error: OrderError) -> WebError {
+    match error {
+        OrderError::InvalidSort => WebError::BadRequest("invalid sort".into()),
+        OrderError::InvalidOrder => WebError::BadRequest("invalid order".into()),
     }
-    pattern.push('%');
-    pattern
 }
-
-fn order_clause(
-    sort: Option<&str>,
-    order: Option<&str>,
-    default_sort: &str,
-    default_desc: bool,
-    allowed: &[(&str, &str)],
-    tie_breaker: &str,
-) -> Result<String, WebError> {
-    let sort = sort
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(default_sort);
-    let expression = allowed
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(sort))
-        .map(|(_, expression)| *expression)
-        .ok_or_else(|| WebError::BadRequest("invalid sort".into()))?;
-    let desc = match order.map(str::trim).filter(|value| !value.is_empty()) {
-        None => default_desc,
-        Some(value) if value.eq_ignore_ascii_case("asc") => false,
-        Some(value) if value.eq_ignore_ascii_case("desc") => true,
-        Some(_) => return Err(WebError::BadRequest("invalid order".into())),
-    };
-    Ok(format!(
-        "{expression} {} NULLS LAST, {tie_breaker}",
-        if desc { "DESC" } else { "ASC" }
-    ))
-}
-
-const SET_SORTS: &[(&str, &str)] = &[
-    ("id", "s.id"),
-    ("official_id", "s.official_set_id"),
-    ("official_set_id", "s.official_set_id"),
-    ("title", "COALESCE(s.title_override, s.title)"),
-    ("artist", "COALESCE(s.artist_override, s.artist)"),
-    ("creator", "COALESCE(s.creator_override, s.creator)"),
-    ("status", "s.status"),
-    ("source", "s.source"),
-    ("generation", "s.generation"),
-    ("ready", "s.ready"),
-    ("update_enabled", "s.update_enabled"),
-    ("disabled", "(s.disabled_at IS NOT NULL)"),
-    ("created_at", "s.created_at"),
-    ("updated_at", "s.updated_at"),
-    ("last_updated", "s.last_updated"),
-    ("last_checked_at", "s.last_checked_at"),
-    ("next_check_at", "s.next_check_at"),
-];
-
-const BEATMAP_SORTS: &[(&str, &str)] = &[
-    ("id", "m.id"),
-    ("beatmap_id", "m.beatmap_id"),
-    ("set_id", "m.set_id"),
-    ("official_id", "s.official_set_id"),
-    ("official_set_id", "s.official_set_id"),
-    ("difficulty", "m.difficulty"),
-    ("mode", "m.mode"),
-    ("active", "m.active"),
-    ("set_title", "COALESCE(s.title_override, s.title)"),
-    ("created_at", "s.created_at"),
-    ("updated_at", "s.updated_at"),
-    ("last_updated", "s.last_updated"),
-];
-
-const FILE_SORTS: &[(&str, &str)] = &[
-    ("id", "f.id"),
-    ("path", "f.path"),
-    ("size", "f.size"),
-    ("role", "f.role"),
-    ("set_id", "f.set_id"),
-    ("official_id", "s.official_set_id"),
-    ("official_set_id", "s.official_set_id"),
-    ("blob_hash", "f.blob_hash"),
-    ("referenced_video", "f.referenced_video"),
-    ("created_at", "s.created_at"),
-    ("updated_at", "s.updated_at"),
-    ("last_updated", "s.last_updated"),
-];
 
 #[derive(Debug, Clone, Copy, Default, Serialize, ToSchema)]
 pub struct SetStats {
@@ -216,47 +137,48 @@ pub struct BeatmapsetSummary {
     pub stats: SetStats,
 }
 
+impl From<BeatmapsetListRow> for BeatmapsetSummary {
+    fn from(row: BeatmapsetListRow) -> Self {
+        Self {
+            id: row.id,
+            official_set_id: row.official_set_id,
+            title: row.title,
+            artist: row.artist,
+            creator: row.creator,
+            status: row.status,
+            source: row.source,
+            ready: row.ready,
+            incomplete: row.incomplete,
+            checksum_failed: row.checksum_failed,
+            update_enabled: row.update_enabled,
+            disabled: row.disabled,
+            disabled_at: row.disabled_at,
+            generation: row.generation,
+            last_updated: row.last_updated,
+            last_checked_at: row.last_checked_at,
+            next_check_at: row.next_check_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            stats: SetStats {
+                beatmap_count: row.beatmap_count,
+                active_beatmap_count: row.active_beatmap_count,
+                file_count: row.file_count,
+                total_size: row.total_size,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BeatmapsetPage {
     pub items: Vec<BeatmapsetSummary>,
     pub pagination: CatalogPagination,
 }
 
-#[derive(Debug, sqlx::FromRow, Serialize, ToSchema)]
-pub struct BeatmapListView {
-    pub id: i64,
-    pub set_id: i64,
-    pub official_set_id: i64,
-    pub set_title: String,
-    pub beatmap_id: i64,
-    pub checksum: Option<String>,
-    pub difficulty: String,
-    pub mode: i16,
-    pub active: bool,
-    pub audio_path: Option<String>,
-    pub background_path: Option<String>,
-    pub video_path: Option<String>,
-    pub osu_size: Option<i64>,
-}
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BeatmapPage {
     pub items: Vec<BeatmapListView>,
     pub pagination: CatalogPagination,
-}
-
-#[derive(Debug, sqlx::FromRow, Serialize, ToSchema)]
-pub struct FileListView {
-    pub id: i64,
-    pub set_id: i64,
-    pub official_set_id: i64,
-    pub set_title: String,
-    pub path: String,
-    pub blob_hash: String,
-    pub size: i64,
-    pub role: String,
-    pub referenced_video: bool,
-    pub blob_status: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -299,6 +221,44 @@ pub struct BeatmapsetDetail {
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
     pub stats: SetStats,
+}
+
+impl From<BeatmapsetDetailRow> for BeatmapsetDetail {
+    fn from(row: BeatmapsetDetailRow) -> Self {
+        let stats = SetStats {
+            beatmap_count: row.beatmap_count,
+            active_beatmap_count: row.active_beatmap_count,
+            file_count: row.file_count,
+            total_size: row.total_size,
+        };
+        Self {
+            id: row.id,
+            official_set_id: row.official_set_id,
+            title: row.title,
+            artist: row.artist,
+            creator: row.creator,
+            title_override: row.title_override,
+            artist_override: row.artist_override,
+            creator_override: row.creator_override,
+            status: row.status,
+            source: row.source,
+            generation: row.generation,
+            ready: row.ready,
+            incomplete: row.incomplete,
+            checksum_failed: row.checksum_failed,
+            update_enabled: row.update_enabled,
+            disabled: row.disabled,
+            disabled_at: row.disabled_at,
+            disable_reason: row.disable_reason,
+            upstream_state: row.upstream_state,
+            last_updated: row.last_updated,
+            last_checked_at: row.last_checked_at,
+            next_check_at: row.next_check_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            stats,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -398,8 +358,8 @@ pub struct FileListQuery {
     pub order: Option<String>,
 }
 
-#[derive(Debug, Default)]
-struct SetScopeFilters {
+#[allow(clippy::too_many_arguments)]
+fn build_scope_filter(
     official_id: Option<i64>,
     source: Option<String>,
     status: Option<String>,
@@ -412,45 +372,29 @@ struct SetScopeFilters {
     updated_before: Option<OffsetDateTime>,
     last_updated_after: Option<OffsetDateTime>,
     last_updated_before: Option<OffsetDateTime>,
+) -> Result<SetScopeFilter, WebError> {
+    Ok(SetScopeFilter {
+        official_id,
+        source: normalize_source(source)?,
+        status: normalize_text(status),
+        disabled,
+        ready,
+        update_enabled,
+        created_after,
+        created_before,
+        updated_after,
+        updated_before,
+        last_updated_after,
+        last_updated_before,
+    })
 }
 
-impl SetScopeFilters {
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        official_id: Option<i64>,
-        source: Option<String>,
-        status: Option<String>,
-        disabled: Option<bool>,
-        ready: Option<bool>,
-        update_enabled: Option<bool>,
-        created_after: Option<OffsetDateTime>,
-        created_before: Option<OffsetDateTime>,
-        updated_after: Option<OffsetDateTime>,
-        updated_before: Option<OffsetDateTime>,
-        last_updated_after: Option<OffsetDateTime>,
-        last_updated_before: Option<OffsetDateTime>,
-    ) -> Result<Self, WebError> {
-        Ok(Self {
-            official_id,
-            source: normalize_source(source)?,
-            status: normalize_text(status),
-            disabled,
-            ready,
-            update_enabled,
-            created_after,
-            created_before,
-            updated_after,
-            updated_before,
-            last_updated_after,
-            last_updated_before,
-        })
-    }
-
-    fn from_beatmapset_query(query: &BeatmapsetListQuery) -> Result<Self, WebError> {
-        Self::build(
+fn build_beatmapset_filter(query: &mut BeatmapsetListQuery) -> Result<BeatmapsetFilter, WebError> {
+    Ok(BeatmapsetFilter {
+        scope: build_scope_filter(
             query.official_id,
-            query.source.clone(),
-            query.status.clone(),
+            query.source.take(),
+            query.status.take(),
             query.disabled,
             query.ready,
             query.update_enabled,
@@ -460,14 +404,22 @@ impl SetScopeFilters {
             query.updated_before,
             query.last_updated_after,
             query.last_updated_before,
-        )
-    }
+        )?,
+        keyword: normalize_text(query.keyword.take()),
+        incomplete: query.incomplete,
+        checksum_failed: query.checksum_failed,
+    })
+}
 
-    fn from_beatmap_query(query: &BeatmapListQuery) -> Result<Self, WebError> {
-        Self::build(
+fn build_beatmap_filter(query: &mut BeatmapListQuery) -> Result<BeatmapFilter, WebError> {
+    if query.mode.is_some_and(|mode| !(0..=3).contains(&mode)) {
+        return Err(WebError::BadRequest("mode must be between 0 and 3".into()));
+    }
+    Ok(BeatmapFilter {
+        scope: build_scope_filter(
             query.official_id,
-            query.source.clone(),
-            query.status.clone(),
+            query.source.take(),
+            query.status.take(),
             query.disabled,
             query.ready,
             query.update_enabled,
@@ -477,14 +429,33 @@ impl SetScopeFilters {
             query.updated_before,
             query.last_updated_after,
             query.last_updated_before,
-        )
-    }
+        )?,
+        keyword: normalize_text(query.keyword.take()),
+        set_id: query.set_id,
+        beatmap_id: query.beatmap_id,
+        mode: query.mode,
+        active: query.active,
+    })
+}
 
-    fn from_file_query(query: &FileListQuery) -> Result<Self, WebError> {
-        Self::build(
+fn build_file_filter(query: &mut FileListQuery) -> Result<FileFilter, WebError> {
+    if query.min_size.is_some_and(|size| size < 0) || query.max_size.is_some_and(|size| size < 0) {
+        return Err(WebError::BadRequest(
+            "size filters must be non-negative".into(),
+        ));
+    }
+    if let (Some(min_size), Some(max_size)) = (query.min_size, query.max_size)
+        && min_size > max_size
+    {
+        return Err(WebError::BadRequest(
+            "min_size cannot exceed max_size".into(),
+        ));
+    }
+    Ok(FileFilter {
+        scope: build_scope_filter(
             query.official_id,
-            query.source.clone(),
-            query.status.clone(),
+            query.source.take(),
+            query.status.take(),
             query.disabled,
             query.ready,
             query.update_enabled,
@@ -494,453 +465,13 @@ impl SetScopeFilters {
             query.updated_before,
             query.last_updated_after,
             query.last_updated_before,
-        )
-    }
-
-    fn push(&self, qb: &mut QueryBuilder<'_, Postgres>) {
-        if let Some(official_id) = self.official_id {
-            qb.push(" AND s.official_set_id = ").push_bind(official_id);
-        }
-        if let Some(source) = &self.source {
-            qb.push(" AND s.source = ").push_bind(source.clone());
-        }
-        if let Some(status) = &self.status {
-            qb.push(" AND s.status = ").push_bind(status.clone());
-        }
-        if let Some(disabled) = self.disabled {
-            qb.push(if disabled {
-                " AND s.disabled_at IS NOT NULL"
-            } else {
-                " AND s.disabled_at IS NULL"
-            });
-        }
-        if let Some(ready) = self.ready {
-            qb.push(" AND s.ready = ").push_bind(ready);
-        }
-        if let Some(update_enabled) = self.update_enabled {
-            qb.push(" AND s.update_enabled = ")
-                .push_bind(update_enabled);
-        }
-        if let Some(value) = self.created_after {
-            qb.push(" AND s.created_at >= ").push_bind(value);
-        }
-        if let Some(value) = self.created_before {
-            qb.push(" AND s.created_at <= ").push_bind(value);
-        }
-        if let Some(value) = self.updated_after {
-            qb.push(" AND s.updated_at >= ").push_bind(value);
-        }
-        if let Some(value) = self.updated_before {
-            qb.push(" AND s.updated_at <= ").push_bind(value);
-        }
-        if let Some(value) = self.last_updated_after {
-            qb.push(" AND s.last_updated >= ").push_bind(value);
-        }
-        if let Some(value) = self.last_updated_before {
-            qb.push(" AND s.last_updated <= ").push_bind(value);
-        }
-    }
-}
-
-fn push_set_keyword(qb: &mut QueryBuilder<'_, Postgres>, keyword: &str) {
-    let pattern = like_pattern(keyword);
-    qb.push(" AND (COALESCE(s.title_override, s.title) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.artist_override, s.artist) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.creator_override, s.creator) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR s.official_set_id::text ILIKE ")
-        .push_bind(pattern)
-        .push(LIKE_ESCAPE)
-        .push(")");
-}
-
-fn push_beatmap_keyword(qb: &mut QueryBuilder<'_, Postgres>, keyword: &str) {
-    let pattern = like_pattern(keyword);
-    qb.push(" AND (m.difficulty ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR m.checksum ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR m.beatmap_id::text ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR s.official_set_id::text ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.title_override, s.title) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.artist_override, s.artist) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.creator_override, s.creator) ILIKE ")
-        .push_bind(pattern)
-        .push(LIKE_ESCAPE)
-        .push(")");
-}
-
-fn push_file_keyword(qb: &mut QueryBuilder<'_, Postgres>, keyword: &str) {
-    let pattern = like_pattern(keyword);
-    qb.push(" AND (f.path ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR f.blob_hash ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR s.official_set_id::text ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.title_override, s.title) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.artist_override, s.artist) ILIKE ")
-        .push_bind(pattern.clone())
-        .push(LIKE_ESCAPE)
-        .push(" OR COALESCE(s.creator_override, s.creator) ILIKE ")
-        .push_bind(pattern)
-        .push(LIKE_ESCAPE)
-        .push(")");
-}
-
-#[derive(Debug, Default)]
-struct BeatmapsetFilters {
-    scope: SetScopeFilters,
-    keyword: Option<String>,
-    incomplete: Option<bool>,
-    checksum_failed: Option<bool>,
-}
-
-impl BeatmapsetFilters {
-    fn from_query(query: &BeatmapsetListQuery) -> Result<Self, WebError> {
-        Ok(Self {
-            scope: SetScopeFilters::from_beatmapset_query(query)?,
-            keyword: normalize_text(query.keyword.clone()),
-            incomplete: query.incomplete,
-            checksum_failed: query.checksum_failed,
-        })
-    }
-
-    fn push(&self, qb: &mut QueryBuilder<'_, Postgres>) {
-        self.scope.push(qb);
-        if let Some(keyword) = self.keyword.as_deref() {
-            push_set_keyword(qb, keyword);
-        }
-        if let Some(incomplete) = self.incomplete {
-            qb.push(" AND COALESCE((s.metadata->>'incomplete')::boolean, false) = ")
-                .push_bind(incomplete);
-        }
-        if let Some(checksum_failed) = self.checksum_failed {
-            qb.push(" AND (s.metadata->>'checksum_failed')::boolean = ")
-                .push_bind(checksum_failed);
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct BeatmapFilters {
-    scope: SetScopeFilters,
-    keyword: Option<String>,
-    set_id: Option<i64>,
-    beatmap_id: Option<i64>,
-    mode: Option<i16>,
-    active: Option<bool>,
-}
-
-impl BeatmapFilters {
-    fn from_query(query: &BeatmapListQuery) -> Result<Self, WebError> {
-        if query.mode.is_some_and(|mode| !(0..=3).contains(&mode)) {
-            return Err(WebError::BadRequest("mode must be between 0 and 3".into()));
-        }
-        Ok(Self {
-            scope: SetScopeFilters::from_beatmap_query(query)?,
-            keyword: normalize_text(query.keyword.clone()),
-            set_id: query.set_id,
-            beatmap_id: query.beatmap_id,
-            mode: query.mode,
-            active: query.active,
-        })
-    }
-
-    fn push(&self, qb: &mut QueryBuilder<'_, Postgres>) {
-        self.scope.push(qb);
-        if let Some(keyword) = self.keyword.as_deref() {
-            push_beatmap_keyword(qb, keyword);
-        }
-        if let Some(set_id) = self.set_id {
-            qb.push(" AND m.set_id = ").push_bind(set_id);
-        }
-        if let Some(beatmap_id) = self.beatmap_id {
-            qb.push(" AND m.beatmap_id = ").push_bind(beatmap_id);
-        }
-        if let Some(mode) = self.mode {
-            qb.push(" AND m.mode = ").push_bind(mode);
-        }
-        if let Some(active) = self.active {
-            qb.push(" AND m.active = ").push_bind(active);
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct FileFilters {
-    scope: SetScopeFilters,
-    keyword: Option<String>,
-    set_id: Option<i64>,
-    role: Option<String>,
-    min_size: Option<i64>,
-    max_size: Option<i64>,
-}
-
-impl FileFilters {
-    fn from_query(query: &FileListQuery) -> Result<Self, WebError> {
-        if query.min_size.is_some_and(|size| size < 0)
-            || query.max_size.is_some_and(|size| size < 0)
-        {
-            return Err(WebError::BadRequest(
-                "size filters must be non-negative".into(),
-            ));
-        }
-        if let (Some(min_size), Some(max_size)) = (query.min_size, query.max_size)
-            && min_size > max_size
-        {
-            return Err(WebError::BadRequest(
-                "min_size cannot exceed max_size".into(),
-            ));
-        }
-        Ok(Self {
-            scope: SetScopeFilters::from_file_query(query)?,
-            keyword: normalize_text(query.keyword.clone()),
-            set_id: query.set_id,
-            role: normalize_role(query.role.clone())?,
-            min_size: query.min_size,
-            max_size: query.max_size,
-        })
-    }
-
-    fn push(&self, qb: &mut QueryBuilder<'_, Postgres>) {
-        self.scope.push(qb);
-        if let Some(keyword) = self.keyword.as_deref() {
-            push_file_keyword(qb, keyword);
-        }
-        if let Some(set_id) = self.set_id {
-            qb.push(" AND f.set_id = ").push_bind(set_id);
-        }
-        if let Some(role) = &self.role {
-            qb.push(" AND f.role = ").push_bind(role.clone());
-        }
-        if let Some(min_size) = self.min_size {
-            qb.push(" AND f.size >= ").push_bind(min_size);
-        }
-        if let Some(max_size) = self.max_size {
-            qb.push(" AND f.size <= ").push_bind(max_size);
-        }
-    }
-}
-
-const SET_PAGE_INNER_SELECT: &str = r#"
-WITH page_rows AS (
-    SELECT s.*
-    FROM beatmapsets s
-    WHERE TRUE
-"#;
-
-const SET_PAGE_OUTER_SELECT: &str = r#"
-)
-SELECT s.id, s.official_set_id,
-       COALESCE(s.title_override, s.title) AS title,
-       COALESCE(s.artist_override, s.artist) AS artist,
-       COALESCE(s.creator_override, s.creator) AS creator,
-       s.status, s.source, s.generation, s.ready, s.update_enabled,
-       COALESCE((s.metadata->>'incomplete')::boolean, false) AS incomplete,
-       (s.metadata->>'checksum_failed')::boolean AS checksum_failed,
-       (s.disabled_at IS NOT NULL) AS disabled,
-       s.disabled_at, s.last_updated, s.last_checked_at, s.next_check_at,
-       s.created_at, s.updated_at,
-       COALESCE(b.beatmap_count, 0)::bigint AS beatmap_count,
-       COALESCE(b.active_beatmap_count, 0)::bigint AS active_beatmap_count,
-       COALESCE(f.file_count, 0)::bigint AS file_count,
-       COALESCE(f.total_size, 0)::bigint AS total_size
-FROM page_rows s
-LEFT JOIN (
-    SELECT set_id, COUNT(*) AS beatmap_count,
-           COUNT(*) FILTER (WHERE active) AS active_beatmap_count
-    FROM beatmaps
-    WHERE set_id IN (SELECT id FROM page_rows)
-    GROUP BY set_id
-) b ON b.set_id = s.id
-LEFT JOIN (
-    SELECT set_id, COUNT(*) AS file_count,
-           COALESCE(SUM(size), 0)::bigint AS total_size
-    FROM beatmapset_files
-    WHERE set_id IN (SELECT id FROM page_rows)
-    GROUP BY set_id
-) f ON f.set_id = s.id
-"#;
-
-const SET_COUNT_SELECT: &str = "SELECT COUNT(*) FROM beatmapsets s WHERE TRUE";
-
-const SET_DETAIL_SELECT: &str = r#"
-SELECT s.id, s.official_set_id,
-       COALESCE(s.title_override, s.title) AS title,
-       COALESCE(s.artist_override, s.artist) AS artist,
-       COALESCE(s.creator_override, s.creator) AS creator,
-       s.title_override, s.artist_override, s.creator_override,
-       s.status, s.source, s.generation, s.ready, s.update_enabled,
-       COALESCE((s.metadata->>'incomplete')::boolean, false) AS incomplete,
-       (s.metadata->>'checksum_failed')::boolean AS checksum_failed,
-       (s.disabled_at IS NOT NULL) AS disabled,
-       s.disabled_at,
-       s.metadata->>'disable_reason' AS disable_reason,
-       s.upstream_state, s.last_updated, s.last_checked_at, s.next_check_at,
-       s.created_at, s.updated_at,
-       COALESCE(b.beatmap_count, 0)::bigint AS beatmap_count,
-       COALESCE(b.active_beatmap_count, 0)::bigint AS active_beatmap_count,
-       COALESCE(f.file_count, 0)::bigint AS file_count,
-       COALESCE(f.total_size, 0)::bigint AS total_size
-FROM beatmapsets s
-LEFT JOIN LATERAL (
-    SELECT COUNT(*) AS beatmap_count,
-           COUNT(*) FILTER (WHERE active) AS active_beatmap_count
-    FROM beatmaps
-    WHERE set_id = s.id
-) b ON TRUE
-LEFT JOIN LATERAL (
-    SELECT COUNT(*) AS file_count,
-           COALESCE(SUM(size), 0)::bigint AS total_size
-    FROM beatmapset_files
-    WHERE set_id = s.id
-) f ON TRUE
-WHERE s.official_set_id = $1
-"#;
-
-const BEATMAP_LIST_SELECT: &str = r#"
-SELECT m.id, m.set_id, s.official_set_id,
-       COALESCE(s.title_override, s.title) AS set_title,
-       m.beatmap_id, m.checksum, m.difficulty, m.mode, m.active,
-       m.audio_path, m.background_path, m.video_path,
-       b.size AS osu_size
-FROM beatmaps m
-JOIN beatmapsets s ON s.id = m.set_id
-LEFT JOIN blobs b ON b.hash = m.osu_blob_hash
-WHERE TRUE
-"#;
-
-const BEATMAP_COUNT_SELECT: &str =
-    "SELECT COUNT(*) FROM beatmaps m JOIN beatmapsets s ON s.id = m.set_id WHERE TRUE";
-
-const FILE_LIST_SELECT: &str = r#"
-SELECT f.id, f.set_id, s.official_set_id,
-       COALESCE(s.title_override, s.title) AS set_title,
-       f.path, f.blob_hash, f.size, f.role, f.referenced_video,
-       b.status AS blob_status
-FROM beatmapset_files f
-JOIN beatmapsets s ON s.id = f.set_id
-LEFT JOIN blobs b ON b.hash = f.blob_hash
-WHERE TRUE
-"#;
-
-const FILE_SUMMARY_SELECT: &str = r#"
-SELECT COUNT(*)::bigint, COALESCE(SUM(f.size), 0)::bigint
-FROM beatmapset_files f
-JOIN beatmapsets s ON s.id = f.set_id
-WHERE TRUE
-"#;
-
-#[derive(Debug, sqlx::FromRow)]
-struct BeatmapsetListRow {
-    id: i64,
-    official_set_id: i64,
-    title: String,
-    artist: String,
-    creator: String,
-    status: String,
-    source: String,
-    ready: bool,
-    incomplete: bool,
-    checksum_failed: Option<bool>,
-    update_enabled: bool,
-    disabled: bool,
-    disabled_at: Option<OffsetDateTime>,
-    generation: i64,
-    last_updated: Option<OffsetDateTime>,
-    last_checked_at: Option<OffsetDateTime>,
-    next_check_at: Option<OffsetDateTime>,
-    created_at: OffsetDateTime,
-    updated_at: OffsetDateTime,
-    beatmap_count: i64,
-    active_beatmap_count: i64,
-    file_count: i64,
-    total_size: i64,
-}
-
-impl BeatmapsetSummary {
-    fn from_row(row: BeatmapsetListRow) -> Self {
-        Self {
-            id: row.id,
-            official_set_id: row.official_set_id,
-            title: row.title,
-            artist: row.artist,
-            creator: row.creator,
-            status: row.status,
-            source: row.source,
-            ready: row.ready,
-            incomplete: row.incomplete,
-            checksum_failed: row.checksum_failed,
-            update_enabled: row.update_enabled,
-            disabled: row.disabled,
-            disabled_at: row.disabled_at,
-            generation: row.generation,
-            last_updated: row.last_updated,
-            last_checked_at: row.last_checked_at,
-            next_check_at: row.next_check_at,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            stats: SetStats {
-                beatmap_count: row.beatmap_count,
-                active_beatmap_count: row.active_beatmap_count,
-                file_count: row.file_count,
-                total_size: row.total_size,
-            },
-        }
-    }
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct BeatmapsetDetailRow {
-    id: i64,
-    official_set_id: i64,
-    title: String,
-    artist: String,
-    creator: String,
-    title_override: Option<String>,
-    artist_override: Option<String>,
-    creator_override: Option<String>,
-    status: String,
-    source: String,
-    generation: i64,
-    ready: bool,
-    incomplete: bool,
-    checksum_failed: Option<bool>,
-    update_enabled: bool,
-    disabled: bool,
-    disabled_at: Option<OffsetDateTime>,
-    disable_reason: Option<String>,
-    upstream_state: Option<String>,
-    last_updated: Option<OffsetDateTime>,
-    last_checked_at: Option<OffsetDateTime>,
-    next_check_at: Option<OffsetDateTime>,
-    created_at: OffsetDateTime,
-    updated_at: OffsetDateTime,
-    beatmap_count: i64,
-    active_beatmap_count: i64,
-    file_count: i64,
-    total_size: i64,
+        )?,
+        keyword: normalize_text(query.keyword.take()),
+        set_id: query.set_id,
+        role: normalize_role(query.role.take())?,
+        min_size: query.min_size,
+        max_size: query.max_size,
+    })
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -994,47 +525,10 @@ pub async fn get_beatmapset(
     Path(id): Path<u32>,
 ) -> Result<Json<BeatmapsetDetail>, WebError> {
     let official_id = parse_official_id(id)?;
-    let pool = &state.jobs.mirror.db.pool;
-    let row = sqlx::query_as::<_, BeatmapsetDetailRow>(SET_DETAIL_SELECT)
-        .bind(official_id)
-        .fetch_optional(pool)
+    let row = catalog_mapper::find_beatmapset_detail(&state.jobs.mirror.db.pool, official_id)
         .await?
         .ok_or_else(|| WebError::not_found(MissingReason::Missing))?;
-
-    let stats = SetStats {
-        beatmap_count: row.beatmap_count,
-        active_beatmap_count: row.active_beatmap_count,
-        file_count: row.file_count,
-        total_size: row.total_size,
-    };
-
-    Ok(Json(BeatmapsetDetail {
-        id: row.id,
-        official_set_id: row.official_set_id,
-        title: row.title,
-        artist: row.artist,
-        creator: row.creator,
-        title_override: row.title_override,
-        artist_override: row.artist_override,
-        creator_override: row.creator_override,
-        status: row.status,
-        source: row.source,
-        generation: row.generation,
-        ready: row.ready,
-        incomplete: row.incomplete,
-        checksum_failed: row.checksum_failed,
-        update_enabled: row.update_enabled,
-        disabled: row.disabled,
-        disabled_at: row.disabled_at,
-        disable_reason: row.disable_reason,
-        upstream_state: row.upstream_state,
-        last_updated: row.last_updated,
-        last_checked_at: row.last_checked_at,
-        next_check_at: row.next_check_at,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-        stats,
-    }))
+    Ok(Json(BeatmapsetDetail::from(row)))
 }
 
 /// 分页查询指定谱面集的谱面.
@@ -1130,114 +624,46 @@ pub async fn list_files(
 }
 
 async fn beatmapset_page(
-    pool: &PgPool,
-    query: BeatmapsetListQuery,
+    pool: &sqlx::PgPool,
+    mut query: BeatmapsetListQuery,
 ) -> Result<BeatmapsetPage, WebError> {
     let (page, page_size, limit, offset) = page_params(query.page, query.page_size);
-    let filters = BeatmapsetFilters::from_query(&query)?;
-    let order = order_clause(
-        query.sort.as_deref(),
-        query.order.as_deref(),
-        "updated_at",
-        true,
-        SET_SORTS,
-        "s.id DESC",
-    )?;
-
-    let mut count = QueryBuilder::<Postgres>::new(SET_COUNT_SELECT);
-    filters.push(&mut count);
-    let total = count.build_query_scalar::<i64>().fetch_one(pool).await?;
-
-    let mut rows = QueryBuilder::<Postgres>::new(SET_PAGE_INNER_SELECT);
-    filters.push(&mut rows);
-    rows.push(" ORDER BY ")
-        .push(order.as_str())
-        .push(" LIMIT ")
-        .push_bind(limit)
-        .push(" OFFSET ")
-        .push_bind(offset)
-        .push(SET_PAGE_OUTER_SELECT)
-        .push(" ORDER BY ")
-        .push(order.as_str());
-    let rows = rows
-        .build_query_as::<BeatmapsetListRow>()
-        .fetch_all(pool)
-        .await?;
-
-    let items = rows.into_iter().map(BeatmapsetSummary::from_row).collect();
+    let filters = build_beatmapset_filter(&mut query)?;
+    let order = catalog_mapper::resolve_set_order(query.sort.as_deref(), query.order.as_deref())
+        .map_err(map_order_error)?;
+    let (total, rows) =
+        catalog_mapper::fetch_beatmapset_page(pool, &filters, &order, limit, offset).await?;
+    let items = rows.into_iter().map(BeatmapsetSummary::from).collect();
     Ok(BeatmapsetPage {
         items,
         pagination: pagination_for(page, page_size, total),
     })
 }
 
-async fn beatmap_page(pool: &PgPool, query: BeatmapListQuery) -> Result<BeatmapPage, WebError> {
+async fn beatmap_page(
+    pool: &sqlx::PgPool,
+    mut query: BeatmapListQuery,
+) -> Result<BeatmapPage, WebError> {
     let (page, page_size, limit, offset) = page_params(query.page, query.page_size);
-    let filters = BeatmapFilters::from_query(&query)?;
-    let order = order_clause(
-        query.sort.as_deref(),
-        query.order.as_deref(),
-        "official_id",
-        false,
-        BEATMAP_SORTS,
-        "m.beatmap_id ASC",
-    )?;
-
-    let mut count = QueryBuilder::<Postgres>::new(BEATMAP_COUNT_SELECT);
-    filters.push(&mut count);
-    let total = count.build_query_scalar::<i64>().fetch_one(pool).await?;
-
-    let mut rows = QueryBuilder::<Postgres>::new(BEATMAP_LIST_SELECT);
-    filters.push(&mut rows);
-    rows.push(" ORDER BY ")
-        .push(order.as_str())
-        .push(" LIMIT ")
-        .push_bind(limit)
-        .push(" OFFSET ")
-        .push_bind(offset);
-    let items = rows
-        .build_query_as::<BeatmapListView>()
-        .fetch_all(pool)
-        .await?;
-
+    let filters = build_beatmap_filter(&mut query)?;
+    let order =
+        catalog_mapper::resolve_beatmap_order(query.sort.as_deref(), query.order.as_deref())
+            .map_err(map_order_error)?;
+    let (total, items) =
+        catalog_mapper::fetch_beatmap_page(pool, &filters, &order, limit, offset).await?;
     Ok(BeatmapPage {
         items,
         pagination: pagination_for(page, page_size, total),
     })
 }
 
-async fn file_page(pool: &PgPool, query: FileListQuery) -> Result<FilePage, WebError> {
+async fn file_page(pool: &sqlx::PgPool, mut query: FileListQuery) -> Result<FilePage, WebError> {
     let (page, page_size, limit, offset) = page_params(query.page, query.page_size);
-    let filters = FileFilters::from_query(&query)?;
-    let order = order_clause(
-        query.sort.as_deref(),
-        query.order.as_deref(),
-        "path",
-        false,
-        FILE_SORTS,
-        "f.id ASC",
-    )?;
-
-    let mut summary = QueryBuilder::<Postgres>::new(FILE_SUMMARY_SELECT);
-    filters.push(&mut summary);
-    let (total, total_size) = summary
-        .build_query_as::<(i64, i64)>()
-        .fetch_one(pool)
-        .await?;
-
-    let mut rows = QueryBuilder::<Postgres>::new(FILE_LIST_SELECT);
-    filters.push(&mut rows);
-    rows.push(" ORDER BY ")
-        .push(order.as_str())
-        .push(" LIMIT ")
-        .push_bind(limit)
-        .push(" OFFSET ")
-        .push_bind(offset);
-    let items = rows
-        .build_query_as::<FileListView>()
-        .fetch_all(pool)
-        .await?;
-
+    let filters = build_file_filter(&mut query)?;
+    let order = catalog_mapper::resolve_file_order(query.sort.as_deref(), query.order.as_deref())
+        .map_err(map_order_error)?;
+    let (total, total_size, items) =
+        catalog_mapper::fetch_file_page(pool, &filters, &order, limit, offset).await?;
     Ok(FilePage {
         items,
         pagination: pagination_for(page, page_size, total),
@@ -1254,7 +680,7 @@ mod tests {
         let uri = "/?created_after=2026-12-20T08:00:00.123%2B08:00"
             .parse()
             .unwrap();
-        let query = axum::extract::Query::<BeatmapsetListQuery>::try_from_uri(&uri).unwrap();
+        let query = Query::<BeatmapsetListQuery>::try_from_uri(&uri).unwrap();
         assert_eq!(
             query.created_after,
             Some(time::macros::datetime!(2026-12-20 00:00:00.123 UTC))

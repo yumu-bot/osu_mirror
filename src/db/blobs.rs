@@ -9,6 +9,14 @@ struct BlockedCandidate {
     job_ref: bool,
 }
 
+#[derive(sqlx::FromRow)]
+struct RecoverCandidate {
+    #[sqlx(flatten)]
+    row: BlobRow,
+    current_ref: bool,
+    job_ref: bool,
+}
+
 /// 删除守卫: 持有 blob 行锁直到状态迁移提交, 使 unlink 与复活互斥.
 /// 调用方在持有守卫期间只做一次本地 unlink, 不含网络请求.
 pub struct BlobDeletion {
@@ -85,6 +93,17 @@ impl Db {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row)
+    }
+
+    pub async fn get_blobs(&self, hashes: &[&str]) -> Result<Vec<BlobRow>, DbError> {
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query_as::<_, BlobRow>("SELECT * FROM blobs WHERE hash = ANY($1)")
+            .bind(hashes)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
     }
 
     /// 磁盘对账发现的规范 blob 路径孤儿: 只留档不宣称 present.
@@ -180,6 +199,10 @@ impl Db {
                 if row.size != digest.size || row.crc32 != digest.crc32 {
                     tx.rollback().await?;
                     return Err(DbError::BlobStateConflict(digest.hash.clone()));
+                }
+                if row.unreferenced_since.is_none() && row.last_error.is_none() {
+                    tx.commit().await?;
+                    return Ok(row);
                 }
                 // 复用后清除无引用标记, 由新的当前索引或任务引用接管保护.
                 let updated = sqlx::query_as::<_, BlobRow>(
@@ -359,37 +382,27 @@ impl Db {
             }
         }
 
-        let unreferenced = sqlx::query_as::<_, BlobRow>(
-            "SELECT b.* FROM blobs b
-             WHERE ((b.status = 'present' AND b.unreferenced_since IS NOT NULL
-                     AND b.unreferenced_since < $1)
-                 OR (b.status IN ('pending', 'error')
-                     AND coalesce(b.unreferenced_since, b.created_at) < $1))
-               AND NOT EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)
-               AND NOT EXISTS (SELECT 1 FROM beatmaps m
-                               WHERE m.osu_blob_hash = b.hash AND m.active)
-               AND NOT EXISTS (SELECT 1 FROM job_blob_refs r
-                               WHERE r.blob_hash = b.hash AND r.expires_at > now())
-             ORDER BY coalesce(b.unreferenced_since, b.created_at)
-             FOR UPDATE SKIP LOCKED
-             LIMIT $2",
+        let marked = sqlx::query_as::<_, BlobRow>(
+            "UPDATE blobs SET status = 'deleting'
+             WHERE hash IN (
+                 SELECT b.hash FROM blobs b
+                 WHERE ((b.status = 'present' AND b.unreferenced_since IS NOT NULL
+                         AND b.unreferenced_since < $1)
+                     OR (b.status IN ('pending', 'error')
+                         AND coalesce(b.unreferenced_since, b.created_at) < $1))
+                   AND NOT EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)
+                   AND NOT EXISTS (SELECT 1 FROM beatmaps m
+                                   WHERE m.osu_blob_hash = b.hash AND m.active)
+                   AND NOT EXISTS (SELECT 1 FROM job_blob_refs r
+                                   WHERE r.blob_hash = b.hash AND r.expires_at > now())
+                 ORDER BY coalesce(b.unreferenced_since, b.created_at)
+                 FOR UPDATE SKIP LOCKED
+                 LIMIT $2
+             ) AND status IN ('present', 'pending', 'error')
+             RETURNING *",
         )
         .bind(cutoff)
         .bind(limit)
-        .fetch_all(&mut *tx)
-        .await?;
-
-        if unreferenced.is_empty() {
-            tx.commit().await?;
-            return Ok((Vec::new(), blocked));
-        }
-        let hashes: Vec<String> = unreferenced.into_iter().map(|row| row.hash).collect();
-        let marked = sqlx::query_as::<_, BlobRow>(
-            "UPDATE blobs SET status = 'deleting'
-             WHERE hash = ANY($1) AND status IN ('present', 'pending', 'error')
-             RETURNING *",
-        )
-        .bind(&hashes)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -404,10 +417,16 @@ impl Db {
         limit: i64,
     ) -> Result<(Vec<BlobRow>, BlockedRefs), DbError> {
         let mut tx = self.pool.begin().await?;
-        let stuck = sqlx::query_as::<_, BlobRow>(
-            "SELECT * FROM blobs
-             WHERE status = 'deleting'
-             ORDER BY created_at
+        let stuck = sqlx::query_as::<_, RecoverCandidate>(
+            "SELECT b.*,
+                    (EXISTS (SELECT 1 FROM beatmapset_files f WHERE f.blob_hash = b.hash)
+                     OR EXISTS (SELECT 1 FROM beatmaps m
+                                WHERE m.osu_blob_hash = b.hash AND m.active)) AS current_ref,
+                    EXISTS (SELECT 1 FROM job_blob_refs r
+                            WHERE r.blob_hash = b.hash AND r.expires_at > now()) AS job_ref
+             FROM blobs b
+             WHERE b.status = 'deleting'
+             ORDER BY b.created_at
              FOR UPDATE SKIP LOCKED
              LIMIT $1",
         )
@@ -415,27 +434,20 @@ impl Db {
         .fetch_all(&mut *tx)
         .await?;
 
-        let mut retry = Vec::new();
+        let mut retry = Vec::with_capacity(stuck.len());
         let mut restore = Vec::new();
         let mut blocked = BlockedRefs::default();
-        for row in stuck {
-            let (current, job) = sqlx::query_as::<_, (bool, bool)>(
-                "SELECT EXISTS (SELECT 1 FROM beatmapset_files WHERE blob_hash = $1)
-                      OR EXISTS (SELECT 1 FROM beatmaps WHERE osu_blob_hash = $1 AND active),
-                    EXISTS (SELECT 1 FROM job_blob_refs WHERE blob_hash = $1 AND expires_at > now())",
-            )
-            .bind(&row.hash)
-            .fetch_one(&mut *tx)
-            .await?;
-            if current || job {
-                restore.push(row.hash.clone());
-                if current {
+        for item in stuck {
+            if item.current_ref || item.job_ref {
+                if item.current_ref {
                     blocked.current += 1;
                 } else {
                     blocked.job += 1;
                 }
+                restore.push(item.row.hash);
+            } else {
+                retry.push(item.row);
             }
-            retry.push(row);
         }
 
         if !restore.is_empty() {
@@ -447,7 +459,6 @@ impl Db {
             .bind(&restore)
             .execute(&mut *tx)
             .await?;
-            retry.retain(|row| !restore.contains(&row.hash));
         }
         tx.commit().await?;
         Ok((retry, blocked))

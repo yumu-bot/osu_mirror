@@ -1,8 +1,10 @@
 pub mod config;
 pub mod db;
+pub mod entity;
 pub mod http_client;
 pub mod jobs;
 mod logger;
+pub mod mapper;
 pub mod mirror;
 pub mod osu_api;
 mod router;
@@ -42,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
     let storage = storage::Storage::open(&config.storage)
         .await
         .context("storage initialization failed")?;
-    let api = osu_api::OsuApi::new(&config.osu_api)
+    let api = osu_api::OsuApi::new(&config.osu_api, db.pool.clone())
         .await
         .context("osu API initialization failed")?;
     let mirror = mirror::Mirror::new(db, storage, config.scheduler.max_queued);
