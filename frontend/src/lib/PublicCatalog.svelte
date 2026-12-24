@@ -3,6 +3,10 @@
 	import { navigating, page } from '$app/state';
 	import { tick, untrack } from 'svelte';
 	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
+	import DifficultyBadge from '#lib/components/DifficultyBadge.svelte';
+	import DifficultyIcon from '#lib/components/DifficultyIcon.svelte';
+	import ModeIcon from '#lib/components/ModeIcon.svelte';
+	import { formatStars, sortByModeAndStars } from '#lib/difficultyColor';
 	import {
 		MODE_LABELS,
 		formatMode,
@@ -19,6 +23,18 @@
 	import { Download, Eye, Music, Pause, Play } from '@lucide/svelte';
 
 	type BeatmapsetInfo = components['schemas']['BeatmapsetInfo'];
+	interface MatchedMap {
+		bid: number;
+		mode: number;
+		difficulty: string;
+		stars?: number | null;
+		total_length?: number | null;
+		bpm?: number | null;
+		ar?: number | null;
+		cs?: number | null;
+		od?: number | null;
+		hp?: number | null;
+	}
 	type Card = Pick<BeatmapsetInfo, 'title' | 'artist' | 'creator'> & {
 		sid: number;
 		bid: number;
@@ -27,14 +43,19 @@
 		difficulty_count: number;
 		has_background: boolean;
 		has_video: boolean;
+		matches?: MatchedMap[];
 	};
 	interface SearchResponse {
 		items: Card[];
 		has_more: boolean;
 	}
 
+	// 与 osu! 官网 Beatmapset Panel 一致：难度数过多时切换为按模式聚合计数
+	const COMPACT_DIFF_THRESHOLD = 12;
+
 	const params = $derived(page.url.searchParams);
 	const bid = $derived(params.get('bid'));
+	const searchedBid = $derived(bid !== null ? parsePositiveU32(bid) : null);
 	const video = $derived(params.get('video') !== 'false');
 	const current = $derived(Math.max(1, Number(params.get('page') ?? 1) || 1));
 
@@ -64,11 +85,51 @@
 		return `/beatmapsets?${next}`;
 	}
 
-	function detailHref(item: Card): string {
+	function detailHref(item: Card, targetBid?: number): string {
 		const next = new URLSearchParams();
-		next.set('bid', String(item.bid));
+		const resolvedBid = targetBid ?? searchedBid ?? item.bid;
+		next.set('bid', String(resolvedBid));
 		if (!isCardVideoEnabled(item.sid)) next.set('video', 'false');
 		return `/beatmapsets/${item.sid}?${next}`;
+	}
+
+	function cardMatches(item: Card): MatchedMap[] {
+		const raw =
+			item.matches && item.matches.length > 0
+				? item.matches
+				: [{ bid: item.bid, mode: item.mode, difficulty: item.difficulty, stars: null }];
+		return sortByModeAndStars(raw, (m) => m.bid);
+	}
+
+	function groupMapsByMode(maps: MatchedMap[]): { mode: number; maps: MatchedMap[] }[] {
+		const groups: { mode: number; maps: MatchedMap[] }[] = [];
+		for (const map of maps) {
+			const last = groups[groups.length - 1];
+			if (last && last.mode === map.mode) {
+				last.maps.push(map);
+			} else {
+				groups.push({ mode: map.mode, maps: [map] });
+			}
+		}
+		return groups;
+	}
+
+	function formatGroupTooltip(mode: number, maps: MatchedMap[]): string {
+		const validStars = maps
+			.map((m) => m.stars)
+			.filter((s): s is number => s != null && Number.isFinite(s));
+		if (validStars.length === 0) {
+			return `${formatMode(mode)}: ${maps.length} 个难度`;
+		}
+		const min = Math.min(...validStars);
+		const max = Math.max(...validStars);
+		const range = min === max ? `${min.toFixed(2)}★` : `${min.toFixed(2)}★ - ${max.toFixed(2)}★`;
+		return `${formatMode(mode)}: ${maps.length} 个难度 (${range})`;
+	}
+
+	function formatMapTooltip(map: MatchedMap): string {
+		const starText = map.stars != null && Number.isFinite(map.stars) ? `${formatStars(map.stars)}★` : '星级待计算';
+		return `[${map.difficulty}] · ${formatMode(map.mode)} · ${starText}`;
 	}
 
 	function toggleCardAudio(item: Card) {
@@ -99,7 +160,17 @@
 	let loadedUrl = $state('');
 	const traversing = $derived(navigating.type === 'popstate');
 	snapshot({
-		capture: () => $state.snapshot({ loadedUrl, items, more, message, missing, cardVideo, failedThumbBids, y: window.scrollY }),
+		capture: () =>
+			$state.snapshot({
+				loadedUrl,
+				items,
+				more,
+				message,
+				missing,
+				cardVideo,
+				failedThumbBids,
+				y: window.scrollY
+			}),
 		restore: (saved) => {
 			({ loadedUrl, items, more, message, missing, cardVideo, failedThumbBids } = saved);
 			void tick().then(() => window.scrollTo(0, saved.y));
@@ -164,11 +235,16 @@
 				{@const value = index ? String(index - 1) : ''}
 				{@const active = (params.get('mode') ?? '') === value}
 				<a
-					class="rounded-xl border px-3 py-1.5 transition-colors {active
+					class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 transition-colors {active
 						? 'border-pink-400/60 bg-pink-500/20 font-medium text-pink-200'
 						: 'border-white/10 bg-[#232229] text-zinc-300 hover:border-pink-400/40 hover:text-zinc-100'}"
-					href={link({ mode: value, page: '' })}>{mode}</a
+					href={link({ mode: value, page: '' })}
 				>
+					{#if index > 0}
+						<ModeIcon mode={index - 1} size={15} />
+					{/if}
+					<span>{mode}</span>
+				</a>
 			{/each}
 		</div>
 	</div>
@@ -193,11 +269,18 @@
 			{@const isPlaying = globalAudio.isCurrent(audioUrl) && globalAudio.playing}
 			{@const canPreview = isPreviewModeSupported(item.mode)}
 			{@const includeVideo = item.has_video && isCardVideoEnabled(item.sid)}
+			{@const maps = cardMatches(item)}
+			{@const modeGroups = groupMapsByMode(maps)}
+			{@const compactDiffs = maps.length > COMPACT_DIFF_THRESHOLD}
 			<article
 				class="flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#27262e] transition-colors hover:border-white/20"
 			>
 				<div class="relative grid aspect-video place-items-center overflow-hidden bg-[#34323d] text-zinc-500">
-					<a href={detailHref(item)} class="absolute inset-0 grid place-items-center" aria-label={`查看 ${item.title} 详情`}>
+					<a
+						href={detailHref(item)}
+						class="absolute inset-0 grid place-items-center"
+						aria-label={`查看 ${item.title} 详情`}
+					>
 						<Music size={36} />
 						{#if item.has_background && !failedThumbBids[item.bid]}
 							{#key item.bid}
@@ -215,8 +298,12 @@
 					</a>
 
 					<div class="pointer-events-none absolute top-3 left-3 flex gap-2 text-xs font-medium text-zinc-100">
-						<span class="rounded-md border border-white/15 bg-black/60 px-2 py-0.5 font-mono backdrop-blur-sm">SID {item.sid}</span>
-						<span class="rounded-md border border-white/15 bg-black/60 px-2 py-0.5 backdrop-blur-sm">谱面 {item.difficulty_count}</span>
+						<span class="rounded-md border border-white/15 bg-black/60 px-2 py-0.5 font-mono backdrop-blur-sm">
+							SID {item.sid}
+						</span>
+						<span class="rounded-md border border-white/15 bg-black/60 px-2 py-0.5 backdrop-blur-sm">
+							谱面 {item.difficulty_count}
+						</span>
 					</div>
 
 					<button
@@ -237,18 +324,70 @@
 				</div>
 
 				<div class="flex flex-1 flex-col justify-between gap-3 p-5">
-					<div class="min-w-0 space-y-1.5">
-						<a
-							href={detailHref(item)}
-							class="block truncate text-lg font-semibold text-zinc-100 transition-colors hover:text-pink-300"
-							title={item.title}
-						>
-							{item.title}
-						</a>
-						<p class="truncate text-sm text-zinc-200" title={item.artist}>{item.artist}</p>
-						<p class="truncate text-xs text-zinc-400" title={`${item.creator} / ${formatMode(item.mode)} / ${item.difficulty}`}>
-							{item.creator} / {formatMode(item.mode)} / {item.difficulty}
-						</p>
+					<div class="min-w-0 space-y-2">
+						<div class="min-w-0 space-y-1">
+							<a
+								href={detailHref(item)}
+								class="block truncate text-lg font-semibold text-zinc-100 transition-colors hover:text-pink-300"
+								title={item.title}
+							>
+								{item.title}
+							</a>
+							<p class="truncate text-sm text-zinc-200" title={item.artist}>{item.artist}</p>
+							<p class="truncate text-xs text-zinc-400" title={`谱师: ${item.creator}`}>
+								谱师: {item.creator}
+							</p>
+						</div>
+
+						<!-- 借鉴 osu! 官网的彩色 Mode 图标难度条 -->
+						<div class="flex min-h-[26px] flex-wrap items-center gap-1.5 pt-0.5">
+							{#if compactDiffs}
+								{#each modeGroups as group (group.mode)}
+									<a
+										href={detailHref(item, group.maps[0].bid)}
+										title={formatGroupTooltip(group.mode, group.maps)}
+										aria-label={formatGroupTooltip(group.mode, group.maps)}
+										class="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#1e1d24] px-2 py-0.5 text-xs font-medium text-zinc-200 transition-colors hover:border-pink-400/50 hover:text-pink-200"
+									>
+										<ModeIcon mode={group.mode} size={14} />
+										<span class="tabular-nums">{group.maps.length}</span>
+									</a>
+								{/each}
+							{:else}
+								{#each modeGroups as group, groupIndex (group.mode)}
+									{#if groupIndex > 0}
+										<span class="mx-0.5 h-3.5 w-px bg-white/15" aria-hidden="true"></span>
+									{/if}
+									<div class="inline-flex flex-wrap items-center gap-1">
+										{#each group.maps as map (map.bid)}
+											{@const isSearched = searchedBid !== null && map.bid === searchedBid}
+											<a
+												href={detailHref(item, map.bid)}
+												title={formatMapTooltip(map)}
+												aria-label={formatMapTooltip(map)}
+												class="inline-flex items-center justify-center rounded-full p-0.5 transition-transform hover:scale-125 focus-visible:scale-125 focus-visible:outline-none {isSearched
+													? 'ring-2 ring-pink-400/90'
+													: ''}"
+											>
+												<DifficultyIcon mode={map.mode} stars={map.stars} size={17} />
+											</a>
+										{/each}
+									</div>
+								{/each}
+							{/if}
+
+							{#if searchedBid !== null && maps.length === 1}
+								{@const only = maps[0]}
+								<a
+									href={detailHref(item, only.bid)}
+									class="inline-flex min-w-0 items-center gap-1.5 text-xs text-zinc-300 hover:text-pink-200"
+									title={formatMapTooltip(only)}
+								>
+									<DifficultyBadge mode={only.mode} stars={only.stars} showModeIcon={false} compact />
+									<span class="truncate">{only.difficulty}</span>
+								</a>
+							{/if}
+						</div>
 					</div>
 
 					<div class="flex flex-wrap items-center gap-2 pt-1 text-sm">

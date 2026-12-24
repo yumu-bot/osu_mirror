@@ -71,6 +71,7 @@ pub struct BeatmapListView {
     pub checksum: Option<String>,
     pub difficulty: String,
     pub mode: i16,
+    pub stars: Option<f64>,
     pub active: bool,
     pub audio_path: Option<String>,
     pub background_path: Option<String>,

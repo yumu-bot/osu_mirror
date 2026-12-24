@@ -649,8 +649,15 @@ async fn beatmap_page(
     let order =
         catalog_mapper::resolve_beatmap_order(query.sort.as_deref(), query.order.as_deref())
             .map_err(map_order_error)?;
-    let (total, items) =
-        catalog_mapper::fetch_beatmap_page(pool, &filters, &order, limit, offset).await?;
+    let (total, items) = catalog_mapper::fetch_beatmap_page(
+        pool,
+        &filters,
+        &order,
+        limit,
+        offset,
+        super::stars::ALGORITHM,
+    )
+    .await?;
     Ok(BeatmapPage {
         items,
         pagination: pagination_for(page, page_size, total),

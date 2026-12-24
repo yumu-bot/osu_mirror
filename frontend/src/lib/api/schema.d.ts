@@ -1204,11 +1204,35 @@ export interface components {
             update_enabled?: boolean | null;
         };
         BeatmapInfo: {
+            /** Format: double */
+            ar?: number | null;
             /** Format: int32 */
             beatmap_id: number;
+            /** Format: double */
+            bpm?: number | null;
+            /** Format: int64 */
+            count_circles?: number | null;
+            /** Format: int64 */
+            count_sliders?: number | null;
+            /** Format: int64 */
+            count_spinners?: number | null;
+            /** Format: double */
+            cs?: number | null;
             difficulty: string;
+            /** Format: int64 */
+            hit_length?: number | null;
+            /** Format: double */
+            hp?: number | null;
+            /** Format: int64 */
+            max_combo?: number | null;
             /** Format: int32 */
             mode: number;
+            /** Format: double */
+            od?: number | null;
+            /** Format: double */
+            stars?: number | null;
+            /** Format: int64 */
+            total_length?: number | null;
         };
         BeatmapListView: {
             active: boolean;
@@ -1229,6 +1253,8 @@ export interface components {
             /** Format: int64 */
             set_id: number;
             set_title: string;
+            /** Format: double */
+            stars?: number | null;
             video_path?: string | null;
         };
         BeatmapPage: {
@@ -1273,8 +1299,11 @@ export interface components {
         };
         BeatmapsetInfo: {
             artist: string;
+            artist_unicode?: string | null;
             beatmaps: components["schemas"]["BeatmapInfo"][];
             creator: string;
+            /** Format: int64 */
+            creator_id?: number | null;
             has_video: boolean;
             /** Format: int32 */
             id: number;
@@ -1283,9 +1312,12 @@ export interface components {
             incomplete: boolean;
             checksum_failed?: boolean | null;
             ready: boolean;
+            song_source?: string | null;
             source: string;
             status: string;
+            tags?: string | null;
             title: string;
+            title_unicode?: string | null;
             update_enabled: boolean;
         };
         BeatmapsetOverview: {

@@ -5,6 +5,7 @@
 	import { formatBytes, formatModeString } from '#lib/format';
 	import { loadPageState, savePageState } from '#lib/stores/pageState';
 	import BeatmapPreviewDialog from '#lib/components/BeatmapPreviewDialog.svelte';
+	import DifficultyBadge from '#lib/components/DifficultyBadge.svelte';
 	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
 	import PaginationBar from '#lib/components/PaginationBar.svelte';
 	import * as Card from '#lib/components/ui/card';
@@ -140,7 +141,9 @@
 						</div>
 						<div class="flex items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1">
-								<Badge variant="outline" class="text-[10px]">{formatModeString(bm.mode)}</Badge>
+								<span title={formatModeString(bm.mode)}>
+									<DifficultyBadge mode={bm.mode} stars={bm.stars} compact />
+								</span>
 								{#if bm.background_path}<Badge variant="secondary" class="text-[10px]">背景</Badge>{/if}
 								{#if bm.audio_path}<Badge variant="secondary" class="text-[10px]">音频</Badge>{/if}
 								{#if bm.video_path}<Badge variant="secondary" class="text-[10px]">视频</Badge>{/if}
@@ -171,7 +174,7 @@
 					<Table.Row>
 						<Table.Head>Beatmap ID</Table.Head>
 						<Table.Head>难度 / 所属谱面集</Table.Head>
-						<Table.Head>模式</Table.Head>
+						<Table.Head>模式 / 星级</Table.Head>
 						<Table.Head>资源</Table.Head>
 						<Table.Head class="text-right">.osu 大小</Table.Head>
 						<Table.Head class="text-right">操作</Table.Head>
@@ -204,7 +207,11 @@
 										#{sid} {bm.set_title || ''}
 									</a>
 								</Table.Cell>
-								<Table.Cell><Badge variant="outline">{formatModeString(bm.mode)}</Badge></Table.Cell>
+								<Table.Cell>
+									<span title={formatModeString(bm.mode)}>
+										<DifficultyBadge mode={bm.mode} stars={bm.stars} compact />
+									</span>
+								</Table.Cell>
 								<Table.Cell>
 									<div class="flex flex-wrap gap-1">
 										{#if bm.background_path}

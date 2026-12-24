@@ -2,7 +2,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::db::{AccountRow, BeatmapRow, BeatmapsetRow, JobRow, JobState, SetSource};
+use crate::{
+    db::{AccountRow, BeatmapsetRow, JobRow, JobState, SetSource},
+    entity::public::SetBeatmapRow,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -70,14 +73,31 @@ pub struct BeatmapInfo {
     pub beatmap_id: u32,
     pub difficulty: String,
     pub mode: i16,
+    pub stars: Option<f64>,
+    pub bpm: Option<f64>,
+    pub ar: Option<f64>,
+    pub cs: Option<f64>,
+    pub od: Option<f64>,
+    pub hp: Option<f64>,
+    pub total_length: Option<i64>,
+    pub hit_length: Option<i64>,
+    pub max_combo: Option<i64>,
+    pub count_circles: Option<i64>,
+    pub count_sliders: Option<i64>,
+    pub count_spinners: Option<i64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BeatmapsetInfo {
     pub id: u32,
     pub title: String,
+    pub title_unicode: Option<String>,
     pub artist: String,
+    pub artist_unicode: Option<String>,
     pub creator: String,
+    pub creator_id: Option<i64>,
+    pub song_source: Option<String>,
+    pub tags: Option<String>,
     pub status: String,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_updated: Option<OffsetDateTime>,
@@ -97,13 +117,18 @@ pub struct AdminBeatmapsetInfo {
 }
 
 impl BeatmapsetInfo {
-    pub fn from_rows(set: BeatmapsetRow, beatmaps: Vec<BeatmapRow>) -> Self {
+    pub fn from_rows(set: BeatmapsetRow, beatmaps: Vec<SetBeatmapRow>) -> Self {
         let has_video = beatmaps.iter().any(|m| m.video_path.is_some());
         Self {
             id: set.official_set_id as u32,
             title: set.title_override.unwrap_or(set.title),
+            title_unicode: set.title_unicode,
             artist: set.artist_override.unwrap_or(set.artist),
+            artist_unicode: set.artist_unicode,
             creator: set.creator_override.unwrap_or(set.creator),
+            creator_id: set.creator_id,
+            song_source: set.song_source,
+            tags: set.tags,
             status: set.status,
             last_updated: set.last_updated,
             has_video,
@@ -113,6 +138,18 @@ impl BeatmapsetInfo {
                     beatmap_id: m.beatmap_id as u32,
                     difficulty: m.difficulty,
                     mode: m.mode,
+                    stars: m.stars,
+                    bpm: m.bpm,
+                    ar: m.ar,
+                    cs: m.cs,
+                    od: m.od,
+                    hp: m.hp,
+                    total_length: m.total_length,
+                    hit_length: m.hit_length,
+                    max_combo: m.max_combo,
+                    count_circles: m.count_circles,
+                    count_sliders: m.count_sliders,
+                    count_spinners: m.count_spinners,
                 })
                 .collect(),
         }
@@ -120,7 +157,7 @@ impl BeatmapsetInfo {
 }
 
 impl AdminBeatmapsetInfo {
-    pub fn from_rows(set: BeatmapsetRow, beatmaps: Vec<BeatmapRow>) -> Self {
+    pub fn from_rows(set: BeatmapsetRow, beatmaps: Vec<SetBeatmapRow>) -> Self {
         let source = match set.source {
             SetSource::Official => "official",
             SetSource::Upload => "upload",

@@ -35,6 +35,7 @@ const BEATMAP_SORTS: &[(&str, &str)] = &[
     ("official_set_id", "s.official_set_id"),
     ("difficulty", "m.difficulty"),
     ("mode", "m.mode"),
+    ("stars", "COALESCE(sc.stars, m.official_stars)"),
     ("active", "m.active"),
     ("set_title", "COALESCE(s.title_override, s.title)"),
     ("created_at", "s.created_at"),
@@ -133,15 +134,30 @@ LEFT JOIN LATERAL (
 WHERE s.official_set_id = $1
 "#;
 
-const BEATMAP_LIST_SELECT: &str = r#"
+const BEATMAP_LIST_SELECT_HEAD: &str = r#"
 SELECT m.id, m.set_id, s.official_set_id,
        COALESCE(s.title_override, s.title) AS set_title,
-       m.beatmap_id, m.checksum, m.difficulty, m.mode, m.active,
+       m.beatmap_id, m.checksum, m.difficulty, m.mode,
+       COALESCE(sc.stars, m.official_stars) AS stars,
+       m.active,
        m.audio_path, m.background_path, m.video_path,
        b.size AS osu_size
 FROM beatmaps m
 JOIN beatmapsets s ON s.id = m.set_id
 LEFT JOIN blobs b ON b.hash = m.osu_blob_hash
+LEFT JOIN star_generations sg ON sg.bid = 0
+LEFT JOIN star_generations sm ON sm.bid = m.beatmap_id
+LEFT JOIN beatmap_star_cache sc
+  ON sc.bid = m.beatmap_id
+ AND sc.content_hash = m.osu_blob_hash
+ AND sc.target = m.mode
+ AND sc.mods = '[]'::jsonb
+ AND sc.rate = 1
+ AND sc.algorithm = "#;
+
+const BEATMAP_LIST_SELECT_TAIL: &str = r#"
+ AND sc.global_epoch = COALESCE(sg.generation, 0)
+ AND sc.map_epoch = COALESCE(sm.generation, 0)
 WHERE TRUE
 "#;
 
@@ -450,6 +466,7 @@ pub async fn fetch_beatmap_page(
     order: &str,
     limit: i64,
     offset: i64,
+    algorithm: &str,
 ) -> sqlx::Result<(i64, Vec<BeatmapListView>)> {
     let keyword_pattern = filters.keyword.as_deref().map(like_pattern);
 
@@ -475,7 +492,8 @@ pub async fn fetch_beatmap_page(
     let mut count = QueryBuilder::<Postgres>::new(BEATMAP_COUNT_SELECT);
     push_filters(&mut count);
 
-    let mut rows = QueryBuilder::<Postgres>::new(BEATMAP_LIST_SELECT);
+    let mut rows = QueryBuilder::<Postgres>::new(BEATMAP_LIST_SELECT_HEAD);
+    rows.push_bind(algorithm).push(BEATMAP_LIST_SELECT_TAIL);
     push_filters(&mut rows);
     rows.push(" ORDER BY ")
         .push(order)

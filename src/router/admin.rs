@@ -18,6 +18,7 @@ use crate::{
     db::{JobKind, JobSpec, ManagedCategory, PatchSet},
     http_client::OsuCookie,
     jobs::error::JobsError,
+    mapper::public as public_mapper,
 };
 
 use super::{
@@ -151,7 +152,7 @@ pub async fn patch_beatmapset(
         .await?;
     let ((), beatmaps) = tokio::join!(
         audit(&state, "patch_set", "beatmapset", Some(row.id)),
-        db.set_beatmaps(row.id)
+        public_mapper::set_beatmaps_with_stars(&db.pool, row.id, super::stars::ALGORITHM)
     );
     let beatmaps = beatmaps?;
     Ok(Json(AdminBeatmapsetInfo::from_rows(patched, beatmaps)))
@@ -214,7 +215,7 @@ pub async fn restore_beatmapset(
     let restored = db.restore_set(row.id).await?;
     let ((), beatmaps) = tokio::join!(
         audit(&state, "restore_set", "beatmapset", Some(row.id)),
-        db.set_beatmaps(row.id)
+        public_mapper::set_beatmaps_with_stars(&db.pool, row.id, super::stars::ALGORITHM)
     );
     let beatmaps = beatmaps?;
     Ok(Json(AdminBeatmapsetInfo::from_rows(restored, beatmaps)))

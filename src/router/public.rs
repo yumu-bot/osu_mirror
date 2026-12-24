@@ -51,7 +51,9 @@ pub async fn get_beatmapset(
         }
         Err(err) => return Err(err.into()),
     };
-    let beatmaps = mirror.db.set_beatmaps(row.id).await?;
+    let beatmaps =
+        public_mapper::set_beatmaps_with_stars(&mirror.db.pool, row.id, super::stars::ALGORITHM)
+            .await?;
     Ok(Json(BeatmapsetInfo::from_rows(row, beatmaps)))
 }
 

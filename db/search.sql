@@ -47,7 +47,8 @@ WITH filtered AS NOT MATERIALIZED (
            (SELECT count(*) FROM beatmaps WHERE set_id=p.set_id AND active) AS difficulty_count,
            EXISTS(SELECT FROM beatmaps WHERE set_id=p.set_id AND active AND video_path IS NOT NULL) AS has_video,
            (SELECT jsonb_agg(jsonb_build_object('bid',bid,'mode',mode,'difficulty',difficulty,
-                    'stars',stars,'total_length',total_length,'bpm',bpm,'ar',ar,'cs',cs,'od',od,'hp',hp) ORDER BY bid)
+                    'stars',stars,'total_length',total_length,'bpm',bpm,'ar',ar,'cs',cs,'od',od,'hp',hp)
+                    ORDER BY mode, stars NULLS LAST, bid)
             FROM filtered WHERE set_id=p.set_id) AS matches
     FROM page p CROSS JOIN LATERAL (
         SELECT * FROM filtered WHERE set_id=p.set_id

@@ -6,7 +6,9 @@
 	import type { components } from '#lib/api/schema.d.ts';
 	import { formatBytes, formatDateTime, statusVariant, formatModeString } from '#lib/format';
 	import BeatmapPreviewDialog from '#lib/components/BeatmapPreviewDialog.svelte';
+	import DifficultyBadge from '#lib/components/DifficultyBadge.svelte';
 	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
+	import { sortByModeAndStars } from '#lib/difficultyColor';
 	import * as Card from '#lib/components/ui/card';
 	import * as Tabs from '#lib/components/ui/tabs';
 	import * as Dialog from '#lib/components/ui/dialog';
@@ -56,6 +58,7 @@
 	let playerBeatmap = $state<BeatmapListView | null>(null);
 	let playerOpen = $state(false);
 
+	const sortedBeatmaps = $derived(sortByModeAndStars(beatmaps, (b) => b.beatmap_id));
 	const representativeBeatmapId = $derived(beatmaps.find((b) => b.beatmap_id > 0)?.beatmap_id ?? null);
 
 	async function load() {
@@ -302,14 +305,16 @@
 					{#if beatmaps.length === 0}
 						<Card.Root><Card.Content class="py-6 text-center text-sm text-muted-foreground">暂无谱面</Card.Content></Card.Root>
 					{:else}
-						{#each beatmaps as bm (bm.id)}
+						{#each sortedBeatmaps as bm (bm.id)}
 							<Card.Root>
 								<Card.Content class="flex items-center justify-between gap-2 p-3.5">
 									<div class="min-w-0 space-y-1">
 										<div class="truncate text-sm font-medium">{bm.difficulty}</div>
 										<div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
 											<span class="font-mono">#{bm.beatmap_id}</span>
-											<Badge variant="outline" class="text-[10px]">{formatModeString(bm.mode)}</Badge>
+											<span title={formatModeString(bm.mode)}>
+												<DifficultyBadge mode={bm.mode} stars={bm.stars} compact />
+											</span>
 											<span class="font-mono">{formatBytes(bm.osu_size)}</span>
 										</div>
 									</div>
@@ -337,7 +342,7 @@
 								<Table.Row>
 									<Table.Head>Beatmap ID</Table.Head>
 									<Table.Head>难度名</Table.Head>
-									<Table.Head>模式</Table.Head>
+									<Table.Head>模式 / 星级</Table.Head>
 									<Table.Head>背景 / 音频</Table.Head>
 									<Table.Head class="text-right">.osu 大小</Table.Head>
 									<Table.Head class="text-right">操作</Table.Head>
@@ -351,11 +356,15 @@
 										</Table.Cell>
 									</Table.Row>
 								{:else}
-									{#each beatmaps as bm (bm.id)}
+									{#each sortedBeatmaps as bm (bm.id)}
 										<Table.Row>
 											<Table.Cell class="font-mono text-xs">{bm.beatmap_id}</Table.Cell>
 											<Table.Cell class="font-medium">{bm.difficulty}</Table.Cell>
-											<Table.Cell><Badge variant="outline">{formatModeString(bm.mode)}</Badge></Table.Cell>
+											<Table.Cell>
+												<span title={formatModeString(bm.mode)}>
+													<DifficultyBadge mode={bm.mode} stars={bm.stars} compact />
+												</span>
+											</Table.Cell>
 											<Table.Cell class="max-w-xs truncate text-xs text-muted-foreground">
 												{bm.background_path || '-'} / {bm.audio_path || '-'}
 											</Table.Cell>

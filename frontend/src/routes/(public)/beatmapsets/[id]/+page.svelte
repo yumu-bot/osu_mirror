@@ -4,6 +4,10 @@
 	import { tick, untrack } from 'svelte';
 	import { BeatmapPlayerDialog } from '#lib/beatmap-player';
 	import { beatmapBackgroundUrl } from '#lib/api/client';
+	import DifficultyBadge from '#lib/components/DifficultyBadge.svelte';
+	import DifficultyIcon from '#lib/components/DifficultyIcon.svelte';
+	import ModeIcon from '#lib/components/ModeIcon.svelte';
+	import { formatStars, sortByModeAndStars } from '#lib/difficultyColor';
 	import {
 		formatMode,
 		isPreviewModeSupported,
@@ -29,8 +33,8 @@
 		X
 	} from '@lucide/svelte';
 
-	type BeatmapsetInfo = components['schemas']['BeatmapsetInfo'];
 	type BeatmapInfo = components['schemas']['BeatmapInfo'];
+	type BeatmapsetInfo = components['schemas']['BeatmapsetInfo'];
 
 	const sidParam = $derived(page.params.id ?? '');
 	const sid = $derived(parsePositiveU32(sidParam));
@@ -73,7 +77,8 @@
 	});
 
 	snapshot({
-		capture: () => $state.snapshot({ detail, selectedMode, coverFailedBid, fromList, y: window.scrollY }),
+		capture: () =>
+			$state.snapshot({ detail, selectedMode, coverFailedBid, fromList, y: window.scrollY }),
 		restore: (saved) => {
 			({ detail, selectedMode, coverFailedBid, fromList } = saved);
 			loading = !detail;
@@ -106,35 +111,51 @@
 		queryBidRaw !== null && parsePositiveU32(queryBidRaw) === null
 	);
 
-	const availableModes = $derived.by(() => {
+	const sortedBeatmaps = $derived.by(() => {
 		if (!detail) return [];
+		return sortByModeAndStars(detail.beatmaps, (bm) => bm.beatmap_id);
+	});
+
+	const groupedHeaderBeatmaps = $derived.by(() => {
+		const groups: { mode: number; beatmaps: BeatmapInfo[] }[] = [];
+		for (const bm of sortedBeatmaps) {
+			const last = groups[groups.length - 1];
+			if (last && last.mode === bm.mode) {
+				last.beatmaps.push(bm);
+			} else {
+				groups.push({ mode: bm.mode, beatmaps: [bm] });
+			}
+		}
+		return groups;
+	});
+
+	const availableModes = $derived.by(() => {
 		const unique = new Set<number>();
-		for (const bm of detail.beatmaps) {
+		for (const bm of sortedBeatmaps) {
 			unique.add(bm.mode);
 		}
 		return Array.from(unique).sort((a, b) => a - b);
 	});
 
 	const matchedBeatmap = $derived.by(() => {
-		if (!detail || requestedBid === null) return null;
-		return detail.beatmaps.find((bm) => bm.beatmap_id === requestedBid) ?? null;
+		if (requestedBid === null) return null;
+		return sortedBeatmaps.find((bm) => bm.beatmap_id === requestedBid) ?? null;
 	});
 
 	const filteredBeatmaps = $derived.by(() => {
-		if (!detail) return [];
-		if (selectedMode === null) return detail.beatmaps;
-		return detail.beatmaps.filter((bm) => bm.mode === selectedMode);
+		if (selectedMode === null) return sortedBeatmaps;
+		return sortedBeatmaps.filter((bm) => bm.mode === selectedMode);
 	});
 
 	const activeBeatmap = $derived<BeatmapInfo | null>(
-		matchedBeatmap ?? filteredBeatmaps[0] ?? detail?.beatmaps[0] ?? null
+		matchedBeatmap ?? filteredBeatmaps[0] ?? sortedBeatmaps[0] ?? null
 	);
 
 	const missingRequestedBid = $derived(
 		Boolean(detail && (requestedBidInvalid || (requestedBid !== null && !matchedBeatmap)))
 	);
 
-	const coverBid = $derived(activeBeatmap?.beatmap_id ?? detail?.beatmaps[0]?.beatmap_id ?? null);
+	const coverBid = $derived(activeBeatmap?.beatmap_id ?? sortedBeatmaps[0]?.beatmap_id ?? null);
 	const activeAudioUrl = $derived(
 		activeBeatmap ? publicAudioUrl(activeBeatmap.beatmap_id) : null
 	);
@@ -220,8 +241,7 @@
 
 	function switchMode(mode: number | null) {
 		selectedMode = mode;
-		if (!detail) return;
-		const list = mode === null ? detail.beatmaps : detail.beatmaps.filter((bm) => bm.mode === mode);
+		const list = mode === null ? sortedBeatmaps : sortedBeatmaps.filter((bm) => bm.mode === mode);
 		if (list.length > 0 && (!activeBeatmap || (mode !== null && activeBeatmap.mode !== mode))) {
 			selectBeatmap(list[0]);
 		}
@@ -252,8 +272,25 @@
 	}
 
 	function countByMode(mode: number): number {
-		if (!detail) return 0;
-		return detail.beatmaps.filter((bm) => bm.mode === mode).length;
+		return sortedBeatmaps.filter((bm) => bm.mode === mode).length;
+	}
+
+	function formatDuration(seconds: number | null | undefined): string | null {
+		if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null;
+		const total = Math.round(seconds);
+		const mins = Math.floor(total / 60);
+		const secs = total % 60;
+		return `${mins}:${String(secs).padStart(2, '0')}`;
+	}
+
+	function formatStat(value: number | null | undefined): string | null {
+		if (value == null || !Number.isFinite(value)) return null;
+		return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, '');
+	}
+
+	function formatBeatmapTooltip(bm: BeatmapInfo): string {
+		const starText = bm.stars != null && Number.isFinite(bm.stars) ? `${formatStars(bm.stars)}★` : '星级待计算';
+		return `[${bm.difficulty}] · ${formatMode(bm.mode)} · ${starText}`;
 	}
 </script>
 
@@ -270,7 +307,11 @@
 				<Download size={17} />下载原图
 			</a>
 		{/if}
-		<button class="cursor-pointer rounded-lg p-2 hover:bg-white/10" aria-label="关闭" onclick={() => backgroundDialog.close()}>
+		<button
+			class="cursor-pointer rounded-lg p-2 hover:bg-white/10"
+			aria-label="关闭"
+			onclick={() => backgroundDialog.close()}
+		>
 			<X size={18} />
 		</button>
 	</div>
@@ -336,7 +377,7 @@
 		<article class="overflow-hidden rounded-2xl border border-white/10 bg-[#27262e]">
 			<!-- 封面头图区域 -->
 			<div
-				class="relative flex min-h-[240px] flex-col justify-end overflow-hidden bg-[#34323d] sm:min-h-[280px]"
+				class="relative flex min-h-[260px] flex-col justify-end overflow-hidden bg-[#34323d] sm:min-h-[300px]"
 			>
 				{#if coverBid !== null && coverFailedBid !== coverBid}
 					{#key coverBid}
@@ -356,19 +397,82 @@
 				{/if}
 
 				<div
-					class="absolute inset-0 bg-gradient-to-t from-[#1e1d24] via-[#1e1d24]/75 to-black/25"
+					class="absolute inset-0 bg-gradient-to-t from-[#1e1d24] via-[#1e1d24]/80 to-black/30"
 				></div>
 
-				<div class="relative z-10 flex flex-col gap-5 px-5 pt-9 pb-5 sm:px-7 sm:pb-7">
+				<div class="relative z-10 flex flex-col gap-4 px-5 pt-7 pb-5 sm:px-7 sm:pb-7">
+					<!-- 借鉴 osu! 官网顶部的彩色 Mode 图标难度选择器 -->
+					{#if groupedHeaderBeatmaps.length > 0}
+						<div class="flex flex-col gap-2.5">
+							<div
+								class="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-xl border border-white/15 bg-black/50 px-2.5 py-1.5 backdrop-blur-sm"
+								role="tablist"
+								aria-label="选择谱面难度"
+							>
+								{#each groupedHeaderBeatmaps as group, groupIndex (group.mode)}
+									{#if groupIndex > 0}
+										<span class="mx-1 h-4 w-px bg-white/20" aria-hidden="true"></span>
+									{/if}
+									<div class="inline-flex flex-wrap items-center gap-1">
+										{#each group.beatmaps as bm (bm.beatmap_id)}
+											{@const isSelected = activeBeatmap?.beatmap_id === bm.beatmap_id}
+											<button
+												type="button"
+												role="tab"
+												aria-selected={isSelected}
+												title={formatBeatmapTooltip(bm)}
+												aria-label={formatBeatmapTooltip(bm)}
+												onclick={() => selectBeatmap(bm)}
+												class="inline-flex cursor-pointer items-center justify-center rounded-full p-1 transition-all {isSelected
+													? 'scale-110 bg-white/15 ring-2 ring-pink-400/90'
+													: 'opacity-80 hover:scale-110 hover:bg-white/10 hover:opacity-100'}"
+											>
+												<DifficultyIcon mode={bm.mode} stars={bm.stars} size={22} />
+											</button>
+										{/each}
+									</div>
+								{/each}
+							</div>
+
+							{#if activeBeatmap}
+								{@const durationText = formatDuration(activeBeatmap.total_length)}
+								{@const bpmText = formatStat(activeBeatmap.bpm)}
+								{@const csText = formatStat(activeBeatmap.cs)}
+								{@const arText = formatStat(activeBeatmap.ar)}
+								{@const odText = formatStat(activeBeatmap.od)}
+								{@const hpText = formatStat(activeBeatmap.hp)}
+								<div class="flex flex-wrap items-center gap-2 text-xs text-zinc-200">
+									<DifficultyBadge mode={activeBeatmap.mode} stars={activeBeatmap.stars} />
+									<span class="font-medium text-white">{activeBeatmap.difficulty}</span>
+									{#if durationText}
+										<span class="rounded-md border border-white/10 bg-black/40 px-2 py-0.5 font-mono text-zinc-300">
+											{durationText}
+										</span>
+									{/if}
+									{#if bpmText}
+										<span class="rounded-md border border-white/10 bg-black/40 px-2 py-0.5 font-mono text-zinc-300">
+											BPM {bpmText}
+										</span>
+									{/if}
+									{#if csText || arText || odText || hpText}
+										<span class="rounded-md border border-white/10 bg-black/40 px-2 py-0.5 font-mono text-zinc-300">
+											{[
+												csText ? `CS ${csText}` : null,
+												arText ? `AR ${arText}` : null,
+												odText ? `OD ${odText}` : null,
+												hpText ? `HP ${hpText}` : null
+											]
+												.filter(Boolean)
+												.join(' · ')}
+										</span>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					{/if}
+
 					<div class="min-w-0 space-y-2">
 						<div class="flex flex-wrap items-center gap-2 text-xs">
-							{#each availableModes as mode (mode)}
-								<span
-									class="rounded-md border border-white/15 bg-black/35 px-2 py-0.5 font-medium text-zinc-200 backdrop-blur-xs"
-								>
-									{formatMode(mode)}
-								</span>
-							{/each}
 							{#snippet idBadge(label: string, id: number)}
 								{@const showFeedback = copyStatus?.label === label && copyStatus.id === id}
 								<button
@@ -376,7 +480,9 @@
 									aria-label={`复制 ${label} ${id}`}
 									aria-describedby={showFeedback ? `copy-${label}` : undefined}
 									onclick={() => copyId(label, id)}
-									class="relative inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 bg-black/35 px-2 py-0.5 font-mono backdrop-blur-xs transition-colors hover:border-pink-300/60 hover:bg-black/60 {label === 'SID' ? 'text-zinc-200' : 'text-pink-200'}"
+									class="relative inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 bg-black/35 px-2 py-0.5 font-mono backdrop-blur-xs transition-colors hover:border-pink-300/60 hover:bg-black/60 {label === 'SID'
+										? 'text-zinc-200'
+										: 'text-pink-200'}"
 								>
 									{label} {id}
 									<Copy class="size-3" />
@@ -385,7 +491,9 @@
 											id="copy-{label}"
 											role="tooltip"
 											class="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-md border border-white/15 bg-[#292830] px-2 py-1 font-sans whitespace-nowrap text-pink-200 shadow-lg after:absolute after:top-full after:left-1/2 after:size-2 after:-translate-1/2 after:rotate-45 after:border-r after:border-b after:border-white/15 after:bg-[#292830]"
-										>{copyStatus?.message}</span>
+										>
+											{copyStatus?.message}
+										</span>
 									{/if}
 								</button>
 							{/snippet}
@@ -408,10 +516,12 @@
 									target="_blank"
 									rel="noopener noreferrer"
 									class="text-pink-200 underline-offset-4 hover:text-pink-100 hover:underline"
-								>{detail.creator}</a>
+								>
+									{detail.creator}
+								</a>
 							</span>
 							<span class="text-zinc-500">·</span>
-							<span class="text-zinc-300">{detail.beatmaps.length} 个难度</span>
+							<span class="text-zinc-300">{sortedBeatmaps.length} 个难度</span>
 						</p>
 					</div>
 
@@ -524,17 +634,18 @@
 									? 'border-pink-400/60 bg-pink-500/20 text-pink-200'
 									: 'border-white/10 bg-[#1e1d24] text-zinc-300 hover:border-pink-400/40 hover:text-zinc-100'}"
 							>
-								全部 ({detail.beatmaps.length})
+								全部 ({sortedBeatmaps.length})
 							</button>
 							{#each availableModes as mode (mode)}
 								<button
 									type="button"
 									onclick={() => switchMode(mode)}
-									class="cursor-pointer rounded-lg border px-3 py-1.5 font-medium transition-colors {selectedMode === mode
+									class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium transition-colors {selectedMode === mode
 										? 'border-pink-400/60 bg-pink-500/20 text-pink-200'
 										: 'border-white/10 bg-[#1e1d24] text-zinc-300 hover:border-pink-400/40 hover:text-zinc-100'}"
 								>
-									{formatMode(mode)} ({countByMode(mode)})
+									<ModeIcon {mode} size={14} />
+									<span>{formatMode(mode)} ({countByMode(mode)})</span>
 								</button>
 							{/each}
 						</div>
@@ -550,34 +661,43 @@
 					<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 						{#each filteredBeatmaps as bm (bm.beatmap_id)}
 							{@const isSelected = activeBeatmap?.beatmap_id === bm.beatmap_id}
+							{@const durationText = formatDuration(bm.total_length)}
+							{@const bpmText = formatStat(bm.bpm)}
 							<button
 								type="button"
 								onclick={() => selectBeatmap(bm)}
-								class="flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl border p-4 text-left transition-colors {isSelected
+								class="flex min-w-0 cursor-pointer flex-col gap-2.5 rounded-xl border p-4 text-left transition-colors {isSelected
 									? 'border-pink-400/70 bg-pink-500/15'
 									: 'border-white/10 bg-[#1e1d24] hover:border-pink-400/40 hover:bg-[#23222b]'}"
 							>
 								<div class="flex min-w-0 items-center gap-2">
+									<DifficultyIcon mode={bm.mode} stars={bm.stars} size={20} />
 									<span
-										class="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium {isSelected
-											? 'bg-pink-400/25 text-pink-200'
-											: 'bg-white/10 text-zinc-300'}"
-									>
-										{formatMode(bm.mode)}
-									</span>
-									<span
-										class="truncate font-medium {isSelected ? 'text-pink-100' : 'text-zinc-100'}"
+										class="min-w-0 flex-1 truncate font-medium {isSelected
+											? 'text-pink-100'
+											: 'text-zinc-100'}"
 										title={bm.difficulty}
 									>
 										{bm.difficulty}
 									</span>
+									<DifficultyBadge
+										mode={bm.mode}
+										stars={bm.stars}
+										showModeIcon={false}
+										compact
+									/>
 								</div>
 								<div
-									class="flex items-center justify-between text-xs {isSelected
+									class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs {isSelected
 										? 'text-pink-200/85'
 										: 'text-zinc-400'}"
 								>
 									<span class="font-mono">BID {bm.beatmap_id}</span>
+									{#if durationText || bpmText}
+										<span class="font-mono">
+											{[durationText, bpmText ? `${bpmText} BPM` : null].filter(Boolean).join(' · ')}
+										</span>
+									{/if}
 								</div>
 							</button>
 						{/each}
