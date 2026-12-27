@@ -42,7 +42,7 @@ function localOsuPreviewPlugin(localDir: string): Plugin {
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, ".", "");
-  const apiTarget = env.VITE_API_TARGET || "http://127.0.0.1:6487";
+  const apiTarget = env.VITE_API_TARGET || "http://192.168.50.202:46487";
   const localPreviewEnv = env.OSU_PREVIEW_LOCAL?.trim();
   const localPreviewDir =
     command === "serve" && localPreviewEnv
