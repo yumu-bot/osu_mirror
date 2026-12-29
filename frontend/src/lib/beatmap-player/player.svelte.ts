@@ -87,7 +87,7 @@ export class BeatmapPlayerController {
   private scrubTargetMs: number | null = null;
   private wantPlay = false;
   private audioAttempt = 0;
-  private nextAudioSyncMs = 0;
+  private audioClock: "waiting" | "aligning" | "playing" = "waiting";
 
   attachCanvas(
     canvas: HTMLCanvasElement | null,
@@ -309,7 +309,7 @@ export class BeatmapPlayerController {
       audio?.pause();
       return;
     }
-    this.nextAudioSyncMs = 0;
+    this.audioClock = "waiting";
     audio.seekMs(this.currentMs);
     void audio.play().catch((err) => {
       if (attempt !== this.audioAttempt || !this.wantPlay || !audio.loaded) return;
@@ -513,7 +513,7 @@ export class BeatmapPlayerController {
       return;
     }
 
-    // 谱面时钟独立推进, 避免缓冲或迟到的音频事件回拨画面.
+    // 正常播放时以音频为准, 只有音频不可用时才由虚拟时钟接管.
     if (this.wantPlay) {
       const dt =
         this.lastWallMs !== null ? Math.max(0, now - this.lastWallMs) : 0;
@@ -522,27 +522,33 @@ export class BeatmapPlayerController {
       const prev = this.currentMs;
       this.currentMs += dt * this.effectiveSpeed;
 
+      const audio = this.audio;
+      if (prev < 0 && this.currentMs >= 0) {
+        this.startAudio();
+      } else if (audio && !audio.paused) {
+        if (audio.advancing && this.inAudioRange(prev)) {
+          const audioMs = audio.currentMs;
+          if (this.audioClock === "waiting" && this.currentMs - audioMs > 200) {
+            // 对齐本身也可能触发缓冲, 不重复跳转.
+            this.audioClock = "aligning";
+            audio.seekMs(this.currentMs);
+          } else {
+            this.audioClock = "playing";
+            this.currentMs = Math.max(prev, audioMs);
+          }
+        } else if (!this.inAudioRange(this.currentMs)) {
+          audio.pause();
+          this.status = "playing";
+        } else if (this.audioClock === "playing") {
+          this.audioClock = "waiting";
+        }
+      }
+
       if (this.currentMs >= this.absoluteEndMs) {
         this.currentMs = this.absoluteEndMs;
         this.safeRender(this.currentMs);
         this.pause();
         return;
-      }
-
-      const audio = this.audio;
-      if (prev < 0 && this.currentMs >= 0) {
-        this.startAudio();
-      } else if (audio && !audio.paused) {
-        if (!this.inAudioRange(this.currentMs)) {
-          audio.pause();
-          this.status = "playing";
-        } else if (
-          audio.advancing && now >= this.nextAudioSyncMs &&
-          Math.abs(audio.currentMs - this.currentMs) > 80
-        ) {
-          audio.seekMs(this.currentMs);
-          this.nextAudioSyncMs = now + 500;
-        }
       }
 
       this.safeRender(this.currentMs);
