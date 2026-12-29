@@ -8,6 +8,7 @@ import type {
   ModInfo,
   PlayerStatus,
   PreviewBackend,
+  PreviewOptions,
 } from "./types";
 
 function toErrorMessage(err: unknown, fallback: string): string {
@@ -85,6 +86,8 @@ export class BeatmapPlayerController {
   private wasPlayingBeforeScrub = false;
   private scrubTargetMs: number | null = null;
   private wantPlay = false;
+  private audioAttempt = 0;
+  private nextAudioSyncMs = 0;
 
   attachCanvas(
     canvas: HTMLCanvasElement | null,
@@ -103,7 +106,7 @@ export class BeatmapPlayerController {
           this.audioDurationMs = durationMs;
         },
         onWaiting: () => {
-          if (this.wantPlay && !this.isScrubbing) {
+          if (this.wantPlay && this.inAudioRange(this.currentMs)) {
             this.status = "buffering";
           }
         },
@@ -114,19 +117,7 @@ export class BeatmapPlayerController {
           }
         },
         onEnded: () => {
-          // 音频自然结束后，如果谱面还有尾声，由虚拟时钟继续推进到 absoluteEndMs
-          if (this.wantPlay && this.currentMs < this.absoluteEndMs) {
-            this.lastWallMs = performance.now();
-          } else {
-            this.wantPlay = false;
-            this.status = "paused";
-          }
-        },
-        onSeeked: (ms) => {
-          if (!this.isScrubbing && this.inAudioRange(ms)) {
-            this.currentMs = ms;
-            this.requestSingleRender(ms);
-          }
+          if (this.wantPlay) this.status = "playing";
         },
         onError: (msg) => {
           this.audioWarning = msg;
@@ -206,6 +197,7 @@ export class BeatmapPlayerController {
         {
           mods,
           convert: source.convert,
+          autoplayStrategy: source.autoplayStrategy,
           showCursor,
           showCatcher,
         },
@@ -248,12 +240,7 @@ export class BeatmapPlayerController {
   private async initRendererWithFallback(
     osuBytes: Uint8Array,
     requestedBackend: PreviewBackend,
-    baseOptions: {
-      mods: string[];
-      convert?: string;
-      showCursor: boolean;
-      showCatcher: boolean;
-    },
+    baseOptions: PreviewOptions,
     seq: number,
   ) {
     const onResize = () => {
@@ -314,36 +301,32 @@ export class BeatmapPlayerController {
     return new Uint8Array(await res.arrayBuffer());
   }
 
-  async play(): Promise<void> {
+  private startAudio(): void {
+    const audio = this.audio;
+    const attempt = ++this.audioAttempt;
+    this.status = "playing";
+    if (!audio || !this.inAudioRange(this.currentMs)) {
+      audio?.pause();
+      return;
+    }
+    this.nextAudioSyncMs = 0;
+    audio.seekMs(this.currentMs);
+    void audio.play().catch((err) => {
+      if (attempt !== this.audioAttempt || !this.wantPlay || !audio.loaded) return;
+      this.status = "playing";
+      this.audioWarning = toErrorMessage(err, "音频播放失败");
+    });
+  }
+
+  play(): void {
     if (!this.renderer.active) return;
     if (this.currentMs >= this.absoluteEndMs) {
       this.currentMs = this.absoluteStartMs;
     }
     this.wantPlay = true;
-    this.audioWarning = null;
     this.lastWallMs = performance.now();
     this.syncAudioRate();
-
-    if (this.inAudioRange(this.currentMs) && this.audio) {
-      this.audio.seekMs(this.currentMs);
-      try {
-        await this.audio.play();
-        if (this.wantPlay) {
-          this.status = "playing";
-        }
-      } catch (err) {
-        this.wantPlay = false;
-        this.status = "paused";
-        this.audioWarning = toErrorMessage(
-          err,
-          "浏览器拒绝自动播放，请再次点击播放",
-        );
-        return;
-      }
-    } else {
-      this.status = "playing";
-    }
-
+    this.startAudio();
     this.startLoop();
   }
 
@@ -375,18 +358,8 @@ export class BeatmapPlayerController {
     this.currentMs = clamped;
     this.lastWallMs = performance.now();
 
-    if (this.audio?.loaded) {
-      if (this.inAudioRange(clamped)) {
-        this.audio.seekMs(clamped);
-        if (this.wantPlay && this.audio.paused) {
-          void this.audio.play().catch((err) => {
-            this.audioWarning = toErrorMessage(err, "音频恢复播放失败");
-          });
-        }
-      } else {
-        this.audio.pause();
-      }
-    }
+    if (this.wantPlay) this.startAudio();
+    else if (this.inAudioRange(clamped)) this.audio?.seekMs(clamped);
 
     this.requestSingleRender(clamped);
   }
@@ -540,42 +513,36 @@ export class BeatmapPlayerController {
       return;
     }
 
-    // 2. 播放中：在音频区间内跟随 HTMLAudioElement，区间外使用虚拟时钟
+    // 谱面时钟独立推进, 避免缓冲或迟到的音频事件回拨画面.
     if (this.wantPlay) {
       const dt =
         this.lastWallMs !== null ? Math.max(0, now - this.lastWallMs) : 0;
       this.lastWallMs = now;
 
-      if (this.inAudioRange(this.currentMs) && this.audio) {
-        if (this.audio.paused && !this.audio.ended) {
-          this.audio.seekMs(this.currentMs);
-          void this.audio.play().catch((err) => {
-            this.audioWarning = toErrorMessage(err, "音频播放失败");
-          });
-        }
-        if (!this.audio.paused) {
-          this.currentMs = this.audio.currentMs;
-        }
-      } else {
-        // 负时间前奏、歌尾或无音频模式
-        const prev = this.currentMs;
-        const next = prev + dt * this.effectiveSpeed;
-        if (prev < 0 && next >= 0 && this.audio?.loaded) {
-          this.currentMs = 0;
-          this.audio.seekMs(0);
-          void this.audio.play().catch((err) => {
-            this.audioWarning = toErrorMessage(err, "进入音频区间时播放失败");
-          });
-        } else {
-          this.currentMs = Math.min(next, this.absoluteEndMs);
-        }
-      }
+      const prev = this.currentMs;
+      this.currentMs += dt * this.effectiveSpeed;
 
       if (this.currentMs >= this.absoluteEndMs) {
         this.currentMs = this.absoluteEndMs;
         this.safeRender(this.currentMs);
         this.pause();
         return;
+      }
+
+      const audio = this.audio;
+      if (prev < 0 && this.currentMs >= 0) {
+        this.startAudio();
+      } else if (audio && !audio.paused) {
+        if (!this.inAudioRange(this.currentMs)) {
+          audio.pause();
+          this.status = "playing";
+        } else if (
+          audio.advancing && now >= this.nextAudioSyncMs &&
+          Math.abs(audio.currentMs - this.currentMs) > 80
+        ) {
+          audio.seekMs(this.currentMs);
+          this.nextAudioSyncMs = now + 500;
+        }
       }
 
       this.safeRender(this.currentMs);

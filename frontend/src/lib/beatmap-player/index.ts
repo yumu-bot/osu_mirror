@@ -7,6 +7,7 @@ export { BeatmapPlayerController } from "./player.svelte";
 export { loadPreviewWasm } from "./wasm";
 export { formatMs, clamp } from "./utils/time";
 export type {
+  AutoplayStrategy,
   BeatmapInfo,
   BeatmapPlayerSource,
   ModInfo,

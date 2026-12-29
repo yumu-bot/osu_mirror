@@ -52,6 +52,7 @@
 
 <Dialog.Root bind:open>
   <Dialog.Content
+    onOpenAutoFocus={(event) => event.preventDefault()}
     showCloseButton={false}
     overlayClass="bg-black/70 backdrop-blur-sm"
     class="flex max-h-[92vh] w-[calc(100vw-1.5rem)] flex-col gap-4 overflow-y-auto rounded-2xl border border-white/10 bg-[#232229] p-4 text-zinc-100 shadow-2xl shadow-black/60 ring-0 [color-scheme:dark] sm:max-w-5xl sm:p-6 {contentClass}"

@@ -38,6 +38,16 @@ export class PlayerRenderer {
       height,
     });
 
+    if (options.autoplayStrategy === "neural" && session.mode() === "standard" && options.showCursor) {
+      const steps = session.neuralSteps?.();
+      if (steps === 0) {
+        session.free();
+        throw new Error("当前谱面未生成模型轨迹, 请检查谱面或切换光标策略");
+      }
+      if (steps === undefined) {
+        console.warn("当前 WASM 无法确认模型推理, 请更新 WASM Lite 并刷新页面");
+      }
+    }
     this.session = session;
     this.canvas = canvas;
     this.onResizeCallback = onResize ?? null;

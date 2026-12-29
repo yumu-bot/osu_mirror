@@ -5,7 +5,6 @@ export interface AudioCallbacks {
   onWaiting?: () => void;
   onPlaying?: () => void;
   onEnded?: () => void;
-  onSeeked?: (currentMs: number) => void;
   onError?: (message: string) => void;
 }
 
@@ -54,9 +53,6 @@ export class PlayerAudio {
     add("ended", () => {
       if (this.hasSource) this.callbacks.onEnded?.();
     });
-    add("seeked", () => {
-      if (this.hasSource) this.callbacks.onSeeked?.(this.currentMs);
-    });
     add("error", () => {
       if (!this.hasSource) return;
       const code = this.el.error?.code;
@@ -88,7 +84,12 @@ export class PlayerAudio {
   }
 
   get loaded(): boolean {
-    return this.hasSource;
+    return this.hasSource && !this.el.error;
+  }
+
+  get advancing(): boolean {
+    return !this.el.paused && !this.el.seeking &&
+      this.el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
   }
 
   get paused(): boolean {

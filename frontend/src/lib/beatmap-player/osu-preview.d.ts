@@ -5,6 +5,7 @@ declare module "@spring/osu-preview" {
     backend?: "webgpu" | "webgl2";
     mods?: string[];
     convert?: string;
+    autoplayStrategy?: "default" | "human" | "lazy" | "neural";
     showCursor?: boolean;
     showCatcher?: boolean;
   }
@@ -34,6 +35,7 @@ declare module "@spring/osu-preview" {
       options?: PreviewOptions,
     ): Promise<PreviewSession>;
     renderAt(chartMs: number): boolean;
+    neuralSteps?(): number;
     setMods(mods: string[]): void;
     setShowCursor(enabled: boolean): void;
     setShowCatcher(enabled: boolean): void;

@@ -20,7 +20,7 @@
     toggleModWithConflicts,
   } from "./mods";
   import { formatMs } from "./utils/time";
-  import type { PreviewBackend } from "./types";
+  import type { AutoplayStrategy, PreviewBackend } from "./types";
 
   export interface BeatmapPlayerProps {
     /** `.osu` 文件链接 */
@@ -92,6 +92,35 @@
   let managedAudioObjectUrl: string | null = null;
   let loadTriggerSeq = 0;
   let selectedConvert = $state("");
+  const strategies = ["default", "human", "lazy", "neural"] as const;
+  const strategyLabels = {
+    default: "默认",
+    human: "拟人算法",
+    lazy: "最省距离法",
+    neural: "模型算法",
+  };
+  let autoplayStrategy = $state<AutoplayStrategy>("neural");
+  let showStrategy = $state(false);
+  let lastToggleAt = 0;
+  let toggleCount = 0;
+  let resume: { time: number; playing: boolean } | null = null;
+
+  function togglePlay() {
+    if (!showStrategy && player.mode === "standard") {
+      const now = performance.now();
+      toggleCount = now - lastToggleAt <= 600 ? toggleCount + 1 : 1;
+      lastToggleAt = now;
+      if (toggleCount >= 5) showStrategy = true;
+    }
+    player.togglePlay();
+  }
+
+  function changeStrategy(value: string) {
+    const next = strategies.find((name) => name === value);
+    if (!next || next === autoplayStrategy) return;
+    resume = { time: player.currentMs, playing: isPlaying };
+    autoplayStrategy = next;
+  }
 
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 2;
@@ -149,6 +178,9 @@
     const nextAudioFile = audioFile;
     const nextBackend = backend;
     const nextConvert = selectedConvert;
+    const nextStrategy = autoplayStrategy;
+    const restore = resume;
+    resume = null;
     const nextMods = mods ? [...mods] : [];
     const nextShowCursor = showCursor;
     const nextShowCatcher = showCatcher;
@@ -179,6 +211,7 @@
           modError = null;
           await resetCanvas();
           if (seq !== loadTriggerSeq) return;
+          if (autoplay) canvasEl?.focus({ preventScroll: true });
 
           await player.load({
             osuUrl: resolvedOsuBytes ? undefined : nextOsuUrl,
@@ -186,16 +219,23 @@
             audioUrl: resolvedAudioUrl,
             backend: nextBackend,
             convert: nextConvert || undefined,
-            mods: nextMods,
-            showCursor: nextShowCursor,
-            showCatcher: nextShowCatcher,
+            autoplayStrategy: nextStrategy,
+            mods: restore ? [...player.activeMods] : nextMods,
+            showCursor: restore ? player.showCursor : nextShowCursor,
+            showCatcher: restore ? player.showCatcher : nextShowCatcher,
           });
           if (seq === loadTriggerSeq) {
+            if (restore && player.status === "ready") {
+              player.seekToAbsoluteMs(restore.time);
+              if (restore.playing) player.play();
+              return;
+            }
             draftMods = [...player.activeMods];
             daParamInput = "";
             if (autoplay && !autoplayAttempted && player.status === "ready") {
               autoplayAttempted = true;
-              await player.play();
+              canvasEl?.focus({ preventScroll: true });
+              player.play();
             }
           }
         } catch (err) {
@@ -295,7 +335,7 @@
     }
     if (e.code === "Space") {
       e.preventDefault();
-      player.togglePlay();
+      if (!e.repeat) togglePlay();
     } else if (e.code === "ArrowLeft") {
       e.preventDefault();
       player.seekToAbsoluteMs(player.currentMs - 5000);
@@ -331,7 +371,7 @@
     class="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-[#131217]"
   >
     {#key canvasKey}
-      <canvas bind:this={canvasEl} class="block h-full w-full"></canvas>
+      <canvas bind:this={canvasEl} tabindex="-1" class="block h-full w-full"></canvas>
     {/key}
 
     {#if player.status === "idle"}
@@ -402,7 +442,7 @@
         <button
           type="button"
           disabled={!isLoaded}
-          onclick={() => player.togglePlay()}
+          onclick={togglePlay}
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-pink-400 px-3.5 py-2 text-sm font-semibold text-[#27101e] transition-colors hover:bg-pink-300 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {#if isPlaying}
@@ -584,6 +624,22 @@
         />
         <span>显示光标</span>
       </label>
+
+      {#if showStrategy && player.mode === "standard"}
+        <label class="flex items-center gap-1.5">
+          <span class="text-zinc-400">光标策略</span>
+          <select
+            value={autoplayStrategy}
+            disabled={!isLoaded}
+            onchange={(e) => changeStrategy(e.currentTarget.value)}
+            class="rounded-lg border border-white/15 bg-[#19181d] px-2.5 py-1.5 text-zinc-100 focus:border-pink-400 focus:outline-none disabled:opacity-40"
+          >
+            {#each strategies as strategy}
+              <option value={strategy}>{strategyLabels[strategy]}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
 
       <label class="flex cursor-pointer items-center gap-1.5 select-none">
         <input
