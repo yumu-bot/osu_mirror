@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import {
     api,
     formatApiError,
@@ -8,6 +8,7 @@
   } from "#lib/api/client";
   import type { components } from "#lib/api/schema.d.ts";
   import { formatBytes, formatModeString } from "#lib/format";
+  import { auth } from "#lib/stores/auth.svelte";
   import { loadPageState, savePageState } from "#lib/stores/pageState";
   import BeatmapPreviewDialog from "#lib/components/BeatmapPreviewDialog.svelte";
   import DifficultyBadge from "#lib/components/DifficultyBadge.svelte";
@@ -18,7 +19,7 @@
   import { Button } from "#lib/components/ui/button";
   import { Input } from "#lib/components/ui/input";
   import { Badge } from "#lib/components/ui/badge";
-  import { Search, RefreshCw, Eye, FileText } from "@lucide/svelte";
+  import { Search, RefreshCw, Eye, FileText, FileArchive } from "@lucide/svelte";
 
   type BeatmapListView = components["schemas"]["BeatmapListView"];
   type CatalogPagination = components["schemas"]["CatalogPagination"];
@@ -40,6 +41,12 @@
   let mode = $state(saved.mode);
   let pageNum = $state(saved.pageNum);
   let pageSize = $state(saved.pageSize);
+  let exporting = $state<AbortController | null>(null);
+  let exportBytes = $state(0);
+  let exportResult = $state("");
+  const exportScope = $derived(
+    mode === "" ? "all" : mode === "0" ? "std" : formatModeString(Number(mode)),
+  );
 
   function persistState() {
     savePageState(STATE_KEY, { q, mode, pageNum, pageSize });
@@ -89,7 +96,68 @@
     load();
   }
 
+  async function exportOsu() {
+    if (exporting) return;
+    const browser = window as Window & {
+      showSaveFilePicker?: (options: {
+        suggestedName: string;
+      }) => Promise<FileSystemFileHandle>;
+    };
+    if (!browser.showSaveFilePicker) {
+      error = "流式保存需要桌面版 Chrome 或 Edge, 请通过 HTTPS 或 localhost 访问";
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const query = mode === "" ? "" : `?mode=${encodeURIComponent(mode)}`;
+    exporting = controller;
+    exportBytes = 0;
+    exportResult = "";
+    error = "";
+    try {
+      const handle = await browser.showSaveFilePicker({
+        suggestedName: `beatmaps-${exportScope}.zip`,
+      });
+      const response = await fetch(`/api/admin/beatmaps/osu.zip${query}`, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+        signal,
+      });
+      if (response.status === 401) auth.logout();
+      if (
+        !response.ok ||
+        !response.body ||
+        !response.headers.get("content-type")?.startsWith("application/zip")
+      ) {
+        if (response.status === 404) error = "当前模式没有可导出的谱面";
+        else if (response.status === 409) error = "已有导出在进行, 请稍后重试";
+        else error = `导出失败 (${response.status})`;
+        return;
+      }
+      const progress = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, stream) {
+          exportBytes += chunk.byteLength;
+          stream.enqueue(chunk);
+        },
+      });
+      const file = await handle.createWritable();
+      await response.body.pipeThrough(progress).pipeTo(file, { signal });
+      exportResult = `已保存 ${handle.name} (${formatBytes(exportBytes)})`;
+    } catch (e) {
+      if (
+        !signal.aborted &&
+        !(e instanceof DOMException && e.name === "AbortError")
+      ) {
+        error = e instanceof Error ? `导出失败: ${e.message}` : "导出失败";
+      }
+    } finally {
+      controller.abort();
+      exporting = null;
+    }
+  }
+
   onMount(load);
+  onDestroy(() => exporting?.abort());
 </script>
 
 <div class="space-y-4">
@@ -123,10 +191,32 @@
       </select>
       <Button type="submit" size="sm" variant="secondary">查询</Button>
     </form>
-    <Button size="sm" variant="ghost" onclick={load} disabled={loading}>
-      <RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" />
-    </Button>
+    <div class="flex shrink-0 items-center gap-2">
+      {#if exporting}
+        <span class="text-sm text-muted-foreground">{formatBytes(exportBytes)}</span>
+        <Button size="sm" variant="outline" onclick={() => exporting?.abort()}>
+          取消导出
+        </Button>
+      {:else}
+        <Button
+          size="sm"
+          variant="outline"
+          title="按模式导出全部可用谱面, 不受搜索和分页影响"
+          onclick={exportOsu}
+        >
+          <FileArchive class="size-4" />
+          导出 {mode === "" ? "全部" : exportScope} .osu
+        </Button>
+      {/if}
+      <Button size="sm" variant="ghost" onclick={load} disabled={loading}>
+        <RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" />
+      </Button>
+    </div>
   </div>
+
+  {#if exportResult}
+    <p role="status" class="text-sm text-muted-foreground">{exportResult}</p>
+  {/if}
 
   {#if error}
     <div

@@ -2,7 +2,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 
 use crate::entity::catalog::{
-    BeatmapListView, BeatmapsetDetailRow, BeatmapsetListRow, FileListView,
+    BeatmapListView, BeatmapsetDetailRow, BeatmapsetListRow, FileListView, OsuExportRow,
 };
 
 const LIKE_ESCAPE: &str = " ESCAPE '\\'";
@@ -508,6 +508,32 @@ pub async fn fetch_beatmap_page(
         count.build_query_scalar::<i64>().fetch_one(pool),
         rows.build_query_as::<BeatmapListView>().fetch_all(pool),
     )
+}
+
+pub async fn osu_export_page(
+    pool: &PgPool,
+    mode: Option<i16>,
+    max_bid: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<OsuExportRow>> {
+    sqlx::query_as(
+        "SELECT m.beatmap_id, m.mode, b.hash, b.size, b.crc32
+         FROM beatmaps m
+         JOIN beatmapsets s ON s.id = m.set_id AND s.ready AND s.disabled_at IS NULL
+         JOIN blobs b ON b.hash = m.osu_blob_hash AND b.status = 'present'
+         WHERE m.active AND m.beatmap_id <= $1 AND ($2::smallint IS NULL OR m.mode = $2)
+           AND EXISTS (
+               SELECT 1 FROM beatmapset_files f
+               WHERE f.set_id = m.set_id AND f.blob_hash = b.hash
+                 AND f.role = 'osu' AND f.size = b.size
+           )
+         ORDER BY m.beatmap_id DESC LIMIT $3",
+    )
+    .bind(max_bid)
+    .bind(mode)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn fetch_file_page(

@@ -80,6 +80,15 @@ pub struct BeatmapListView {
     pub osu_size: Option<i64>,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+pub struct OsuExportRow {
+    pub beatmap_id: i64,
+    pub mode: i16,
+    pub hash: String,
+    pub size: i64,
+    pub crc32: i64,
+}
+
 #[derive(Debug, sqlx::FromRow, Serialize, ToSchema)]
 pub struct FileListView {
     pub id: i64,

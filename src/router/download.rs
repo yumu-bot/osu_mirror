@@ -173,7 +173,7 @@ pub struct DownloadMeta<'a> {
     pub content_type: &'static str,
 }
 
-fn content_disposition(filename: &str) -> String {
+pub(super) fn content_disposition(filename: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut safe = String::with_capacity(filename.len().min(150));
     for c in filename.chars() {

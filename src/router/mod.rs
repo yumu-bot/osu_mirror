@@ -5,6 +5,7 @@ mod download;
 mod error;
 mod history;
 mod model;
+mod osu_export;
 mod overview;
 mod public;
 mod search;
@@ -449,6 +450,7 @@ pub async fn serve(jobs: Arc<Jobs>, shutdown: CancellationToken) -> anyhow::Resu
     let admin = OpenApiRouter::new()
         .routes(routes!(stars::invalidate))
         .routes(routes!(stars::invalidate_all))
+        .routes(routes!(osu_export::export_osu))
         .merge(catalog::router())
         .merge(actions::router())
         .merge(history::router())
